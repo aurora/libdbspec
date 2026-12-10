@@ -1,6 +1,6 @@
 # ADR-0001 — A Rust library with a C ABI over the database-specs bundle
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 - Deciders: Harald Lapp (project owner)
 
