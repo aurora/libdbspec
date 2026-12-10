@@ -1,0 +1,30 @@
+# libdbspec
+
+Rust library with a C ABI over the database-specs bundle (`vendor/database-specs`, git submodule).
+Decisions: `docs/adr/` (ADR-0001 is the founding one). Content is written in English.
+
+## Commands
+
+```bash
+scripts/build-bundle.sh                          # bundle from the pinned submodule (needs uv)
+cargo test                                       # unit + bundle tests + header check
+cargo fmt && cargo clippy --all-targets -- -D warnings
+scripts/c-smoke.sh                               # C caller against the cdylib
+DBSPEC_UPDATE_HEADER=1 cargo test --test header  # regenerate include/dbspec.h
+```
+
+## Rules
+
+- **No engine knowledge in code.** No engine name, version or SQL in the library's logic. If the bundle
+  cannot express something, extend database-specs (schema, `BUNDLE-FORMAT.md`, `FORMAT_VERSION`), not this
+  library.
+- **Bundle only.** Read `db-specs.json`, never the YAML sources. Resolve facts with
+  `uv run --project vendor/database-specs dbspecs show ... --json` when writing tests; that output is the
+  reference the library must match.
+- **Format versions:** `SUPPORTED_FORMAT_VERSIONS` in `src/specs.rs`. Moving the submodule to a newer
+  database-specs commit: read its `BUNDLE-FORMAT.md` entries since the old commit and implement them first.
+- **C ABI** (`src/ffi.rs`): every fallible function returns `DbspecStatus` and runs its body in `guard`
+  (catches panics, sets `dbspec_last_error`); out-pointers are set to NULL on failure; returned strings are
+  freed with `dbspec_string_free`. Status values and existing signatures never change; new functions bump
+  `DBSPEC_ABI_VERSION_MINOR`. Regenerate and commit `include/dbspec.h` with every ABI change.
+- Capabilities are four-valued (supported / partial / unsupported / unknown), never a boolean.

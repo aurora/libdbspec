@@ -1,0 +1,3 @@
+[submodule "vendor/database-specs"]
+	path = vendor/database-specs
+	url = ../database-specs.git

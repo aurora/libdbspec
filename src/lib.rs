@@ -1,0 +1,12 @@
+//! libdbspec reads the bundle of [database-specs](https://github.com/aurora/database-specs) (`db-specs.json`)
+//! and answers questions about database engines from it. It holds no database facts of its own
+//! (ADR-0001): a new engine or version is a change to database-specs only.
+//!
+//! The Rust API is this crate; the C ABI is [`ffi`] with the header `include/dbspec.h`.
+
+pub mod error;
+pub mod ffi;
+mod specs;
+
+pub use error::{DbspecStatus, Error, Result};
+pub use specs::{SUPPORTED_FORMAT_VERSIONS, Specs};

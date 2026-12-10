@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: astral-sh/setup-uv@v6
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Build the database-specs bundle
+        run: scripts/build-bundle.sh
+      - name: Test (includes the header check)
+        run: cargo test
+      - name: C smoke test
+        run: scripts/c-smoke.sh
+
+  windows-gnu:
+    # The target QueryMole builds for: Win64, cross-compiled from Linux with MinGW-w64.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Install MinGW-w64
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - name: Build
+        run: cargo build --release --target x86_64-pc-windows-gnu
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dbspec-x86_64-pc-windows-gnu
+          path: |
+            target/x86_64-pc-windows-gnu/release/dbspec.dll
+            target/x86_64-pc-windows-gnu/release/libdbspec.dll.a
+            include/dbspec.h
