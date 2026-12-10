@@ -88,11 +88,14 @@ The origin of this project (`docs/chats/01_idea.md`) sets the quality bar:
 8. **Pascal binding in this repository**, in the layering of `velopack-pas`: a thin native unit translated from the
    cbindgen header, and an object API on top that owns the handles. QueryMole uses that binding; other Pascal or
    Delphi programs can too.
+9. **Licence: MPL-2.0** for libdbspec, including the Pascal binding. Changes to the library's files stay open
+   (file-level copyleft), so a closed fork of the library is not possible. Programs that use it, linked
+   statically or dynamically, may have any licence. The files carry no "Incompatible With Secondary Licenses"
+   notice, so the library can be combined with QueryMole's GPL-2.0-or-later. database-specs, whose bundle
+   libdbspec reads, is MIT.
 
 Not decided here:
 
-- The licence (MIT OR Apache-2.0 would be compatible with QueryMole's GPL-2.0-or-later and with non-GPL consumers).
-  database-specs has no licence file yet either; it needs one before its bundle ships in a release.
 - How QueryMole gets the library: prebuilt from libdbspec releases (as with Velopack) or built from source in its
   own `build.sh` and CI (Win64 cross-build from the Linux distrobox with `x86_64-pc-windows-gnu`).
 - Whether the bundle is embedded into the library at build time or shipped next to it, and whether database-specs
@@ -151,6 +154,9 @@ Negative / costs:
 - **One stateful context with `dbspec_select_engine`** (the first sketch in `docs/chats/01_idea.md`). Not thread-safe
   for several connections, and it mixes the loaded specs with one server's state; replaced by `DbspecSpecs` +
   `DbspecProfile`.
+- **Licence MIT OR Apache-2.0** (the Rust convention). Compatible with every consumer, but permissive: a closed
+  fork of the library would be allowed. **LGPL** keeps the library open too, but its relinking terms are awkward
+  for a statically linked `staticlib`. **GPL** would force every consumer to be GPL.
 
 ## Related
 
