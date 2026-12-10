@@ -4,4 +4,4 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 git submodule update --init vendor/database-specs
-uv run --project vendor/database-specs --directory vendor/database-specs dbspecs build
+uv run --directory vendor/database-specs dbspecs build
