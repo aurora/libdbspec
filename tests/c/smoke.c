@@ -67,7 +67,28 @@ int main(int argc, char **argv) {
         printf("detected %s %u.%u.%u\n", found.engine, found.major, found.minor, found.patch);
     CHECK(dbspec_detection_query_count(specs, "no-such-protocol", &count) == DBSPEC_STATUS_NOT_FOUND);
 
+    /* A profile for the detected server; it keeps the bundle alive after dbspec_specs_free. */
+    DbspecProfile *profile = NULL;
+    CHECK(dbspec_profile_new(specs, found.engine ? found.engine : "mariadb", found.major, found.minor,
+                             found.patch, &profile) == DBSPEC_STATUS_OK);
+    DbspecProfile *missing = NULL;
+    CHECK(dbspec_profile_new(specs, "no-such-engine", 1, 0, 0, &missing) == DBSPEC_STATUS_NOT_FOUND);
+    CHECK(missing == NULL);
     dbspec_specs_free(specs);
+
+    DbspecSupport support = DBSPEC_SUPPORT_UNKNOWN;
+    CHECK(dbspec_profile_capability(profile, "dml.returning", &support) == DBSPEC_STATUS_OK);
+    CHECK(support == DBSPEC_SUPPORT_PARTIAL); /* MariaDB: no UPDATE ... RETURNING */
+    printf("dml.returning %d\n", (int)support);
+    CHECK(dbspec_profile_capability(profile, "no.such-capability", &support) == DBSPEC_STATUS_NOT_FOUND);
+    DbspecKeyword keyword = DBSPEC_KEYWORD_UNKNOWN;
+    CHECK(dbspec_profile_keyword(profile, "select", &keyword) == DBSPEC_STATUS_OK);
+    CHECK(keyword == DBSPEC_KEYWORD_RESERVED);
+    char *json = NULL;
+    CHECK(dbspec_profile_json(profile, &json) == DBSPEC_STATUS_OK);
+    CHECK(json != NULL && strstr(json, "\"engine\":\"mariadb\"") != NULL);
+    dbspec_string_free(json);
+    dbspec_profile_free(profile);
 
     /* Errors: status code, message per thread, NULL handle. */
     static const char bad[] = "{\"format_version\": 999, \"engines\": {}}";

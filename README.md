@@ -7,7 +7,8 @@ It holds no database facts of its own; a new engine or version is a change to da
 
 Status: early. The ABI is `0.x` and not stable yet. What exists: loading the bundle (format version
 check), the ABI basics (status codes, per-thread error messages, string ownership, no panics across the
-boundary) and engine detection. Next: profiles, capabilities, keywords, lexer (slice 1 in
+boundary), engine detection, and per server a profile with capability and keyword lookup. Next: the
+lexer (slice 1 in
 [ADR-0001](docs/adr/0001-rust-library-with-c-abi-over-the-database-specs-bundle.md)).
 
 ## Using it from C (or Pascal, .NET, ...)
@@ -51,13 +52,37 @@ if (dbspec_detect(specs, "mysql", answers, count, &found) == DBSPEC_STATUS_OK &&
 The algorithm (order of engines, which query or handshake, which pattern) comes entirely from the
 bundle: database-specs' README, "Engine detection".
 
+### Profile: capabilities and keywords
+
+A profile is one server: an engine and its version. Create one per connection; it stays valid after
+`dbspec_specs_free`.
+
+```c
+DbspecProfile *profile = NULL;
+dbspec_profile_new(specs, found.engine, found.major, found.minor, found.patch, &profile);
+
+DbspecSupport support;                      /* SUPPORTED, PARTIAL, UNSUPPORTED or UNKNOWN */
+dbspec_profile_capability(profile, "dml.returning", &support);
+
+DbspecKeyword keyword;                      /* RESERVED, NONRESERVED, NOT_KEYWORD, NOT_RESERVED or UNKNOWN */
+dbspec_profile_keyword(profile, "rank", &keyword);
+
+char *json = NULL;                          /* all capabilities with notes, the keyword lists */
+dbspec_profile_json(profile, &json);
+dbspec_string_free(json);
+dbspec_profile_free(profile);
+```
+
+`UNKNOWN` means database-specs has not researched it, never that it is unsupported. Version ranges and
+which keyword list applies to an untested version follow database-specs' README, "Conventions".
+
 ### Conventions
 
 - [`include/dbspec.h`](include/dbspec.h) is generated from `src/ffi.rs` by cbindgen and checked in.
 - Builds: `libdbspec.so` / `dbspec.dll` / `libdbspec.dylib` (cdylib) and `libdbspec.a` (staticlib).
 - Strings are UTF-8. Strings the library returns through `char **out` are freed with `dbspec_string_free`.
 - Every fallible function returns a `DbspecStatus`; `dbspec_last_error()` has the message for this thread.
-- A `DbspecSpecs` handle is immutable and may be shared between threads.
+- `DbspecSpecs` and `DbspecProfile` handles are immutable and may be shared between threads.
 
 ## Development
 
@@ -70,6 +95,7 @@ cargo test                           # unit tests, bundle and conformance tests,
 scripts/c-smoke.sh                   # compile and run tests/c/smoke.c against the cdylib
 DBSPEC_UPDATE_HEADER=1 cargo test --test header   # regenerate include/dbspec.h after changing src/ffi.rs
 scripts/update-detection-fixtures.py ../database-specs   # detection cases from real servers (after dbspecs test)
+scripts/update-profile-fixtures.py ../database-specs     # capability / keyword answers of dbspecs show
 cargo build --release --target x86_64-pc-windows-gnu   # Win64 (needs MinGW-w64)
 ```
 

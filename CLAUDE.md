@@ -12,6 +12,7 @@ cargo fmt && cargo clippy --all-targets -- -D warnings
 scripts/c-smoke.sh                               # C caller against the cdylib
 DBSPEC_UPDATE_HEADER=1 cargo test --test header  # regenerate include/dbspec.h
 scripts/update-detection-fixtures.py ../database-specs  # tests/fixtures/detection.json from dbspecs test results
+scripts/update-profile-fixtures.py ../database-specs    # tests/fixtures/profiles.json from dbspecs show
 ```
 
 ## Rules
@@ -28,7 +29,7 @@ scripts/update-detection-fixtures.py ../database-specs  # tests/fixtures/detecti
   (catches panics, sets `dbspec_last_error`); out-pointers are set to NULL on failure; returned strings are
   freed with `dbspec_string_free`. Status values and existing signatures never change; new functions bump
   `DBSPEC_ABI_VERSION_MINOR`. Regenerate and commit `include/dbspec.h` with every ABI change.
-- **Conformance data comes from real servers.** `tests/fixtures/` is generated from database-specs'
-  `dist/verification` (what servers answered in `dbspecs test`), never written by hand. A new engine or
-  target there means: run `dbspecs test` there, regenerate the fixtures here.
+- **Conformance data is generated, never written by hand.** `tests/fixtures/detection.json` comes from
+  database-specs' `dist/verification` (what real servers answered in `dbspecs test`), `profiles.json` from
+  its resolver (`dbspecs show`). A new engine, target or resolution rule there means: regenerate both here.
 - Capabilities are four-valued (supported / partial / unsupported / unknown), never a boolean.

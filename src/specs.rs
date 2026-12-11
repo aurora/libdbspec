@@ -1,6 +1,6 @@
 //! The loaded bundle (`dist/db-specs.json` of database-specs).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use regex::Regex;
@@ -8,6 +8,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::profile::Support;
+use crate::version::{Range, Version, parse_components};
 
 /// `format_version`s of the bundle this library implements (database-specs `BUNDLE-FORMAT.md`).
 pub const SUPPORTED_FORMAT_VERSIONS: &[u64] = &[2];
@@ -18,11 +20,15 @@ pub struct Specs {
     format_version: u64,
     pub(crate) engines: BTreeMap<String, Engine>,
     pub(crate) protocols: BTreeMap<String, Protocol>,
+    pub(crate) capabilities: BTreeMap<String, Capability>,
+    /// Keyword lists per engine, sorted by version.
+    pub(crate) keywords: BTreeMap<String, Vec<KeywordList>>,
 }
 
 /// What the library keeps of an engine.
 #[derive(Debug)]
 pub(crate) struct Engine {
+    pub(crate) name: String,
     /// Ids of the wire protocols the engine speaks.
     pub(crate) protocols: Vec<String>,
     /// `identification.version_query`; `None` means the handshake's version text.
@@ -37,6 +43,38 @@ pub(crate) struct Protocol {
     pub(crate) detection_order: Option<Vec<String>>,
 }
 
+/// What the library keeps of a capability.
+#[derive(Debug)]
+pub(crate) struct Capability {
+    pub(crate) title: String,
+    /// `support` per engine: versioned statements, the last one whose range contains a version wins.
+    pub(crate) support: BTreeMap<String, Vec<SupportEntry>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct SupportEntry {
+    pub(crate) range: Range,
+    pub(crate) status: Support,
+    pub(crate) notes: Vec<String>,
+}
+
+/// A generated keyword list (`keywords.<engine>.<version>`) of one tested server version.
+#[derive(Debug)]
+pub(crate) struct KeywordList {
+    /// The version as the bundle writes it (`8.0.46`, `17.12`).
+    pub(crate) text: String,
+    /// Its components, as written (1 to 3 of them).
+    pub(crate) parts: Vec<u32>,
+    pub(crate) version: Version,
+    pub(crate) method: String,
+    pub(crate) complete: bool,
+    pub(crate) notes: Vec<String>,
+    pub(crate) reserved: Vec<String>,
+    pub(crate) nonreserved: Vec<String>,
+    pub(crate) reserved_set: HashSet<String>,
+    pub(crate) nonreserved_set: HashSet<String>,
+}
+
 // The parts of the bundle this version of the library reads. Unknown fields and sections are ignored.
 
 #[derive(Deserialize)]
@@ -44,11 +82,16 @@ struct BundleDoc {
     engines: BTreeMap<String, EngineDoc>,
     #[serde(default)]
     protocols: BTreeMap<String, ProtocolDoc>,
+    #[serde(default)]
+    capabilities: BTreeMap<String, CapabilityDoc>,
+    #[serde(default)]
+    keywords: BTreeMap<String, BTreeMap<String, KeywordsDoc>>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct EngineDoc {
+    name: String,
     protocols: Vec<ProfileDoc>,
     identification: IdentificationDoc,
 }
@@ -69,6 +112,35 @@ struct IdentificationDoc {
 #[serde(default)]
 struct ProtocolDoc {
     detection_order: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct CapabilityDoc {
+    title: String,
+    support: BTreeMap<String, Vec<SupportDoc>>,
+}
+
+#[derive(Deserialize)]
+struct SupportDoc {
+    since: Option<String>,
+    until: Option<String>,
+    status: Support,
+    #[serde(default)]
+    notes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct KeywordsDoc {
+    #[serde(default)]
+    method: String,
+    #[serde(default)]
+    complete: bool,
+    #[serde(default)]
+    notes: Vec<String>,
+    reserved: Vec<String>,
+    #[serde(default)]
+    nonreserved: Vec<String>,
 }
 
 impl Specs {
@@ -101,6 +173,7 @@ impl Specs {
             engines.insert(
                 id,
                 Engine {
+                    name: engine.name,
                     protocols: engine.protocols.into_iter().map(|p| p.id).collect(),
                     version_query: engine.identification.version_query,
                     version_pattern,
@@ -123,10 +196,62 @@ impl Specs {
                 },
             );
         }
+        let mut capabilities = BTreeMap::new();
+        for (id, capability) in doc.capabilities {
+            let mut support = BTreeMap::new();
+            for (engine, entries) in capability.support {
+                let entries = entries
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, e)| {
+                        let field = format!("capabilities.{id}.support.{engine}[{i}]");
+                        Ok(SupportEntry {
+                            range: Range::parse(e.since.as_deref(), e.until.as_deref(), &field)?,
+                            status: e.status,
+                            notes: e.notes,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                support.insert(engine, entries);
+            }
+            capabilities.insert(
+                id,
+                Capability {
+                    title: capability.title,
+                    support,
+                },
+            );
+        }
+        let mut keywords = BTreeMap::new();
+        for (engine, lists) in doc.keywords {
+            let mut lists = lists
+                .into_iter()
+                .map(|(text, list)| {
+                    let parts = parse_components(&text, &format!("keywords.{engine}"))?;
+                    let part = |i: usize| parts.get(i).copied().unwrap_or(0);
+                    Ok(KeywordList {
+                        version: Version::new(part(0), part(1), part(2)),
+                        parts,
+                        text,
+                        method: list.method,
+                        complete: list.complete,
+                        notes: list.notes,
+                        reserved_set: list.reserved.iter().cloned().collect(),
+                        nonreserved_set: list.nonreserved.iter().cloned().collect(),
+                        reserved: list.reserved,
+                        nonreserved: list.nonreserved,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            lists.sort_by_key(|l| l.version);
+            keywords.insert(engine, lists);
+        }
         Ok(Specs {
             format_version,
             engines,
             protocols,
+            capabilities,
+            keywords,
         })
     }
 
@@ -138,6 +263,11 @@ impl Specs {
     /// Ids of all engines in the bundle, sorted.
     pub fn engine_ids(&self) -> Vec<&str> {
         self.engines.keys().map(String::as_str).collect()
+    }
+
+    /// Ids of all capabilities in the bundle, sorted.
+    pub fn capability_ids(&self) -> Vec<&str> {
+        self.capabilities.keys().map(String::as_str).collect()
     }
 
     /// Ids of all wire protocols in the bundle, sorted.

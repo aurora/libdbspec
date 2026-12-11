@@ -8,34 +8,9 @@
 //! The library runs no queries. [`Specs::detection_queries`] names them, the caller runs each one once and
 //! hands the answers to [`Specs::detect`].
 
-use std::fmt;
-
 use crate::error::{Error, Result};
 use crate::specs::Specs;
-
-/// A server version: major, minor, patch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Version {
-    pub major: u32,
-    pub minor: u32,
-    pub patch: u32,
-}
-
-impl Version {
-    pub const fn new(major: u32, minor: u32, patch: u32) -> Self {
-        Version {
-            major,
-            minor,
-            patch,
-        }
-    }
-}
-
-impl fmt::Display for Version {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
-    }
-}
+use crate::version::Version;
 
 /// A detected server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

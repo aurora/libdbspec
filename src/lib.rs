@@ -7,8 +7,12 @@
 mod detect;
 pub mod error;
 pub mod ffi;
+mod profile;
 mod specs;
+mod version;
 
-pub use detect::{Detected, DetectionQuery, Version};
+pub use detect::{Detected, DetectionQuery};
 pub use error::{DbspecStatus, Error, Result};
+pub use profile::{CapabilityStatus, KeywordStatus, Keywords, Profile, Support};
 pub use specs::{SUPPORTED_FORMAT_VERSIONS, Specs};
+pub use version::Version;

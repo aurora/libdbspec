@@ -14,7 +14,7 @@
 #define DBSPEC_ABI_VERSION_MAJOR 0
 
 // Minor version of the C ABI. Grows when functions are added within one major version.
-#define DBSPEC_ABI_VERSION_MINOR 2
+#define DBSPEC_ABI_VERSION_MINOR 3
 
 // Status code returned by every fallible C function. `0` is success.
 //
@@ -46,6 +46,54 @@ typedef enum DbspecStatus DbspecStatus;
 typedef int32_t DbspecStatus;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
+
+// Support of a capability (`dbspec_profile_capability`). `UNKNOWN` means not researched, never unsupported.
+enum DbspecSupport
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  DBSPEC_SUPPORT_UNKNOWN = 0,
+  DBSPEC_SUPPORT_SUPPORTED = 1,
+  DBSPEC_SUPPORT_PARTIAL = 2,
+  DBSPEC_SUPPORT_UNSUPPORTED = 3,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum DbspecSupport DbspecSupport;
+#else
+typedef int32_t DbspecSupport;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+// What a word is for a server (`dbspec_profile_keyword`).
+enum DbspecKeyword
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  // No keyword list applies to this server's version.
+  DBSPEC_KEYWORD_UNKNOWN = 0,
+  // Fails as an unquoted name.
+  DBSPEC_KEYWORD_RESERVED = 1,
+  // A keyword that may be used as a name.
+  DBSPEC_KEYWORD_NONRESERVED = 2,
+  // Not a keyword (the list is complete).
+  DBSPEC_KEYWORD_NOT_KEYWORD = 3,
+  // Not reserved; whether it is a keyword is unknown (the list has no complete nonreserved part).
+  DBSPEC_KEYWORD_NOT_RESERVED = 4,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum DbspecKeyword DbspecKeyword;
+#else
+typedef int32_t DbspecKeyword;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+// One server: an engine and a version (`dbspec_profile_new`). Immutable; it keeps the bundle it was
+// created from alive, so it stays valid after `dbspec_specs_free`. Use one per connection.
+typedef struct DbspecProfile DbspecProfile;
 
 // A loaded bundle. Immutable; one handle may be used from several threads at the same time.
 typedef struct DbspecSpecs DbspecSpecs;
@@ -105,7 +153,7 @@ DbspecStatus dbspec_specs_load_bytes(const uint8_t *data,
                                      size_t len,
                                      struct DbspecSpecs **out);
 
-// Frees a bundle handle. NULL is ignored. No profile created from it may be used afterwards.
+// Frees a bundle handle. NULL is ignored. Profiles created from it stay valid.
 //
 // # Safety
 // `specs` must be NULL or a handle from `dbspec_specs_load_*` that has not been freed, and no other thread
@@ -167,6 +215,60 @@ DbspecStatus dbspec_detect(const struct DbspecSpecs *specs,
                            const char *const *answers,
                            size_t count,
                            struct DbspecDetected *out);
+
+// Creates the profile of a server: an engine id of the bundle and its version (e.g. from `dbspec_detect`).
+//
+// On success `*out` receives a handle to free with `dbspec_profile_free`; on failure it is set to NULL.
+// Fails with `DBSPEC_STATUS_NOT_FOUND` for an engine that is not in the bundle.
+//
+// # Safety
+// `specs` must be NULL or a live handle; `engine` NULL or a NUL-terminated string; `out` NULL or valid
+// for writes.
+DbspecStatus dbspec_profile_new(const struct DbspecSpecs *specs,
+                                const char *engine,
+                                uint32_t major,
+                                uint32_t minor,
+                                uint32_t patch,
+                                struct DbspecProfile **out);
+
+// Frees a profile handle. NULL is ignored.
+//
+// # Safety
+// `profile` must be NULL or a handle from `dbspec_profile_new` that has not been freed, and no other
+// thread may be using it.
+void dbspec_profile_free(struct DbspecProfile *profile);
+
+// Support of a capability (`dml.returning`, ...) on this server, written to `*out`.
+//
+// Fails with `DBSPEC_STATUS_NOT_FOUND` for a capability id that is not in the bundle; `*out` is then
+// `DBSPEC_SUPPORT_UNKNOWN`.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `capability` NULL or a NUL-terminated string; `out` NULL or
+// valid for writes.
+DbspecStatus dbspec_profile_capability(const struct DbspecProfile *profile,
+                                       const char *capability,
+                                       DbspecSupport *out);
+
+// What `word` is on this server (compared in upper case), written to `*out`.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `word` NULL or a NUL-terminated string; `out` NULL or valid for
+// writes.
+DbspecStatus dbspec_profile_keyword(const struct DbspecProfile *profile,
+                                    const char *word,
+                                    DbspecKeyword *out);
+
+// The whole profile as JSON: `{"engine", "name", "version", "capabilities": {id: {"title", "status",
+// "notes"}}, "keywords": {"version", "exact", "method", "complete", "notes", "reserved", "nonreserved"}}`;
+// `keywords` is null when no keyword list applies.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_profile_json(const struct DbspecProfile *profile,
+                                 char **out);
 
 #ifdef __cplusplus
 }  // extern "C"

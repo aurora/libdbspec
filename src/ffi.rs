@@ -11,19 +11,22 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use crate::detect::DetectionQuery;
 use crate::error::{DbspecStatus, Error, Result};
+use crate::profile::{KeywordStatus, Profile, Support};
 use crate::specs::Specs;
+use crate::version::Version;
 
 /// Major version of the C ABI. Changes only when the ABI breaks; `0` while the ABI is not stable yet.
 pub const DBSPEC_ABI_VERSION_MAJOR: u32 = 0;
 /// Minor version of the C ABI. Grows when functions are added within one major version.
-pub const DBSPEC_ABI_VERSION_MINOR: u32 = 2;
+pub const DBSPEC_ABI_VERSION_MINOR: u32 = 3;
 
 /// A loaded bundle. Immutable; one handle may be used from several threads at the same time.
 pub struct DbspecSpecs {
-    inner: Specs,
+    inner: Arc<Specs>,
     /// NUL-terminated copies of the strings the library lends out (engine ids, detection queries); they
     /// live as long as the handle.
     c_strings: HashMap<String, CString>,
@@ -40,7 +43,10 @@ impl DbspecSpecs {
                 .map_err(|_| Error::Parse(format!("string contains NUL: {s:?}")))?;
             c_strings.insert(s.clone(), c);
         }
-        Ok(DbspecSpecs { inner, c_strings })
+        Ok(DbspecSpecs {
+            inner: Arc::new(inner),
+            c_strings,
+        })
     }
 
     /// The handle-owned C string for a string of the bundle.
@@ -49,6 +55,69 @@ impl DbspecSpecs {
             .get(s)
             .map(|c| c.as_ptr())
             .ok_or_else(|| Error::Internal(format!("no C string for {s:?}")))
+    }
+}
+
+/// One server: an engine and a version (`dbspec_profile_new`). Immutable; it keeps the bundle it was
+/// created from alive, so it stays valid after `dbspec_specs_free`. Use one per connection.
+pub struct DbspecProfile {
+    specs: Arc<Specs>,
+    engine: String,
+    version: Version,
+}
+
+impl DbspecProfile {
+    fn profile(&self) -> Result<Profile<'_>> {
+        self.specs.profile(&self.engine, self.version)
+    }
+}
+
+/// Support of a capability (`dbspec_profile_capability`). `UNKNOWN` means not researched, never unsupported.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbspecSupport {
+    Unknown = 0,
+    Supported = 1,
+    Partial = 2,
+    Unsupported = 3,
+}
+
+impl From<Support> for DbspecSupport {
+    fn from(value: Support) -> Self {
+        match value {
+            Support::Supported => DbspecSupport::Supported,
+            Support::Partial => DbspecSupport::Partial,
+            Support::Unsupported => DbspecSupport::Unsupported,
+            Support::Unknown => DbspecSupport::Unknown,
+        }
+    }
+}
+
+/// What a word is for a server (`dbspec_profile_keyword`).
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbspecKeyword {
+    /// No keyword list applies to this server's version.
+    Unknown = 0,
+    /// Fails as an unquoted name.
+    Reserved = 1,
+    /// A keyword that may be used as a name.
+    Nonreserved = 2,
+    /// Not a keyword (the list is complete).
+    NotKeyword = 3,
+    /// Not reserved; whether it is a keyword is unknown (the list has no complete nonreserved part).
+    NotReserved = 4,
+}
+
+impl From<KeywordStatus> for DbspecKeyword {
+    fn from(value: KeywordStatus) -> Self {
+        match value {
+            KeywordStatus::Reserved => DbspecKeyword::Reserved,
+            KeywordStatus::Nonreserved => DbspecKeyword::Nonreserved,
+            KeywordStatus::NotKeyword => DbspecKeyword::NotKeyword,
+            KeywordStatus::NotReserved => DbspecKeyword::NotReserved,
+            KeywordStatus::Unknown => DbspecKeyword::Unknown,
+        }
     }
 }
 
@@ -128,7 +197,14 @@ unsafe fn handle_arg<'a>(ptr: *const DbspecSpecs) -> Result<&'a DbspecSpecs> {
 /// As `handle_arg`.
 unsafe fn specs_arg<'a>(ptr: *const DbspecSpecs) -> Result<&'a Specs> {
     // SAFETY: forwarded caller contract.
-    unsafe { handle_arg(ptr) }.map(|handle| &handle.inner)
+    unsafe { handle_arg(ptr) }.map(|handle| &*handle.inner)
+}
+
+/// # Safety
+/// `ptr` must be NULL or a handle from `dbspec_profile_new` that has not been freed.
+unsafe fn profile_arg<'a>(ptr: *const DbspecProfile) -> Result<&'a DbspecProfile> {
+    // SAFETY: a live handle per the caller's contract when non-NULL.
+    unsafe { ptr.as_ref() }.ok_or_else(|| Error::InvalidArgument("profile is NULL".to_owned()))
 }
 
 fn into_c_string(value: String) -> Result<*mut c_char> {
@@ -231,7 +307,7 @@ pub unsafe extern "C" fn dbspec_specs_load_bytes(
     })
 }
 
-/// Frees a bundle handle. NULL is ignored. No profile created from it may be used afterwards.
+/// Frees a bundle handle. NULL is ignored. Profiles created from it stay valid.
 ///
 /// # Safety
 /// `specs` must be NULL or a handle from `dbspec_specs_load_*` that has not been freed, and no other thread
@@ -412,6 +488,130 @@ pub unsafe extern "C" fn dbspec_detect(
                 patch: found.version.patch,
             };
         }
+        Ok(())
+    })
+}
+
+/// Creates the profile of a server: an engine id of the bundle and its version (e.g. from `dbspec_detect`).
+///
+/// On success `*out` receives a handle to free with `dbspec_profile_free`; on failure it is set to NULL.
+/// Fails with `DBSPEC_STATUS_NOT_FOUND` for an engine that is not in the bundle.
+///
+/// # Safety
+/// `specs` must be NULL or a live handle; `engine` NULL or a NUL-terminated string; `out` NULL or valid
+/// for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_new(
+    specs: *const DbspecSpecs,
+    engine: *const c_char,
+    major: u32,
+    minor: u32,
+    patch: u32,
+    out: *mut *mut DbspecProfile,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let handle = unsafe { handle_arg(specs) }?;
+        // SAFETY: forwarded caller contract.
+        let engine = unsafe { str_arg(engine, "engine") }?;
+        let version = Version::new(major, minor, patch);
+        handle.inner.profile(engine, version)?;
+        *out = Box::into_raw(Box::new(DbspecProfile {
+            specs: Arc::clone(&handle.inner),
+            engine: engine.to_owned(),
+            version,
+        }));
+        Ok(())
+    })
+}
+
+/// Frees a profile handle. NULL is ignored.
+///
+/// # Safety
+/// `profile` must be NULL or a handle from `dbspec_profile_new` that has not been freed, and no other
+/// thread may be using it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_free(profile: *mut DbspecProfile) {
+    if !profile.is_null() {
+        // SAFETY: allocated by `Box::into_raw` in `dbspec_profile_new`, per the caller's contract.
+        drop(unsafe { Box::from_raw(profile) });
+    }
+}
+
+/// Support of a capability (`dml.returning`, ...) on this server, written to `*out`.
+///
+/// Fails with `DBSPEC_STATUS_NOT_FOUND` for a capability id that is not in the bundle; `*out` is then
+/// `DBSPEC_SUPPORT_UNKNOWN`.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `capability` NULL or a NUL-terminated string; `out` NULL or
+/// valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_capability(
+    profile: *const DbspecProfile,
+    capability: *const c_char,
+    out: *mut DbspecSupport,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = DbspecSupport::Unknown;
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let capability = unsafe { str_arg(capability, "capability") }?;
+        *out = profile.profile()?.capability(capability)?.status.into();
+        Ok(())
+    })
+}
+
+/// What `word` is on this server (compared in upper case), written to `*out`.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `word` NULL or a NUL-terminated string; `out` NULL or valid for
+/// writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_keyword(
+    profile: *const DbspecProfile,
+    word: *const c_char,
+    out: *mut DbspecKeyword,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = DbspecKeyword::Unknown;
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let word = unsafe { str_arg(word, "word") }?;
+        *out = profile.profile()?.keyword(word).into();
+        Ok(())
+    })
+}
+
+/// The whole profile as JSON: `{"engine", "name", "version", "capabilities": {id: {"title", "status",
+/// "notes"}}, "keywords": {"version", "exact", "method", "complete", "notes", "reserved", "nonreserved"}}`;
+/// `keywords` is null when no keyword list applies.
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_json(
+    profile: *const DbspecProfile,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        *out = into_c_string(profile.profile()?.to_json())?;
         Ok(())
     })
 }
@@ -609,5 +809,67 @@ mod tests {
             .join()
             .unwrap();
         assert!(last_error().is_some());
+    }
+
+    #[test]
+    fn profile_outlives_specs() {
+        let (status, handle) = load(
+            r#"{"format_version": 2, "engines": {"e": {"name": "E"}},
+                "capabilities": {"dml.returning": {"support": {"e": [{"since": "8", "status": "partial"}]}}},
+                "keywords": {"e": {"8.0.1": {"complete": true, "reserved": ["RANK"]}}}}"#,
+        );
+        assert_eq!(status, DbspecStatus::Ok);
+        let engine = c"e";
+        let mut profile = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_profile_new(handle, engine.as_ptr(), 8, 0, 3, &mut profile) },
+            DbspecStatus::Ok
+        );
+        let mut missing = ptr::dangling_mut::<DbspecProfile>();
+        assert_eq!(
+            unsafe { dbspec_profile_new(handle, c"nope".as_ptr(), 8, 0, 3, &mut missing) },
+            DbspecStatus::NotFound
+        );
+        assert!(missing.is_null());
+        unsafe { dbspec_specs_free(handle) };
+
+        let mut support = DbspecSupport::Unsupported;
+        assert_eq!(
+            unsafe { dbspec_profile_capability(profile, c"dml.returning".as_ptr(), &mut support) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(support, DbspecSupport::Partial);
+        assert_eq!(
+            unsafe { dbspec_profile_capability(profile, c"nope".as_ptr(), &mut support) },
+            DbspecStatus::NotFound
+        );
+        assert_eq!(support, DbspecSupport::Unknown);
+
+        let mut keyword = DbspecKeyword::Unknown;
+        assert_eq!(
+            unsafe { dbspec_profile_keyword(profile, c"rank".as_ptr(), &mut keyword) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(keyword, DbspecKeyword::Reserved);
+        assert_eq!(
+            unsafe { dbspec_profile_keyword(profile, c"other".as_ptr(), &mut keyword) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(keyword, DbspecKeyword::NotKeyword);
+
+        let mut json = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_profile_json(profile, &mut json) },
+            DbspecStatus::Ok
+        );
+        let text = unsafe { CStr::from_ptr(json) }.to_str().unwrap().to_owned();
+        assert!(text.contains(r#""version":"8.0.3""#), "{text}");
+        unsafe { dbspec_string_free(json) };
+        unsafe { dbspec_profile_free(profile) };
+
+        assert_eq!(
+            unsafe { dbspec_profile_keyword(ptr::null(), c"rank".as_ptr(), &mut keyword) },
+            DbspecStatus::InvalidArgument
+        );
     }
 }
