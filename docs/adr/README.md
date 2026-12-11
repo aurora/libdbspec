@@ -8,6 +8,7 @@ Template: Status · Context · Decision · Consequences · Alternatives · Relat
 | ADR | Title | Status |
 |---|---|---|
 | [0001](0001-rust-library-with-c-abi-over-the-database-specs-bundle.md) | A Rust library with a C ABI over the database-specs bundle | Accepted |
+| [0002](0002-lexer-from-a-machine-readable-lexical-spec.md) | A lexer from a machine-readable lexical spec (bundle format 3 first) | Accepted |
 
 ## Numbering
 

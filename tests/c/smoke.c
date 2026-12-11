@@ -88,6 +88,37 @@ int main(int argc, char **argv) {
     CHECK(dbspec_profile_json(profile, &json) == DBSPEC_STATUS_OK);
     CHECK(json != NULL && strstr(json, "\"engine\":\"mariadb\"") != NULL);
     dbspec_string_free(json);
+
+    /* Splitting a script: DELIMITER is consumed, the procedure body stays one statement. */
+    static const char script[] =
+        "DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 'a;b'; END$$\nDELIMITER ;\nCALL p(); -- done\n";
+    DbspecUnitList *units = NULL;
+    CHECK(dbspec_profile_split(profile, script, strlen(script), &units) == DBSPEC_STATUS_OK);
+    CHECK(dbspec_unit_list_len(units) == 2);
+    for (size_t i = 0; i < dbspec_unit_list_len(units); i++) {
+        DbspecUnit unit;
+        CHECK(dbspec_unit_list_get(units, i, &unit) == DBSPEC_STATUS_OK);
+        printf("unit %zu: %.*s\n", i, (int)(unit.end - unit.start), script + unit.start);
+    }
+    dbspec_unit_list_free(units);
+
+    /* Tokens for highlighting; with sql_mode ANSI_QUOTES "x" is an identifier. */
+    DbspecProfile *ansi = NULL;
+    CHECK(dbspec_profile_with_setting(profile, "sql_mode", "STRICT_TRANS_TABLES,ANSI_QUOTES", &ansi) == DBSPEC_STATUS_OK);
+    static const char query[] = "SELECT \"x\" /*!50000 , 1 */";
+    DbspecTokenList *tokens = NULL;
+    CHECK(dbspec_profile_tokens(ansi, query, strlen(query), &tokens) == DBSPEC_STATUS_OK);
+    int identifiers = 0, executable = 0;
+    for (size_t i = 0; i < dbspec_token_list_len(tokens); i++) {
+        DbspecToken token;
+        CHECK(dbspec_token_list_get(tokens, i, &token) == DBSPEC_STATUS_OK);
+        identifiers += token.kind == DBSPEC_TOKEN_KIND_IDENTIFIER;
+        executable += token.kind == DBSPEC_TOKEN_KIND_EXECUTABLE_OPEN && token.has_version && token.major == 5;
+    }
+    CHECK(identifiers == 1 && executable == 1);
+    printf("tokens %zu\n", dbspec_token_list_len(tokens));
+    dbspec_token_list_free(tokens);
+    dbspec_profile_free(ansi);
     dbspec_profile_free(profile);
 
     /* Errors: status code, message per thread, NULL handle. */

@@ -3,10 +3,13 @@
 //! `until` exclusive, the last matching entry wins, an engine or version without an entry is `unknown`) and
 //! "Keyword lists".
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::error::{Error, Result};
+use crate::lexer::{Lexer, Token, Unit};
 use crate::specs::{KeywordList, Specs};
 use crate::version::Version;
 
@@ -86,12 +89,14 @@ impl<'s> Keywords<'s> {
     }
 }
 
-/// One server: an engine of the bundle and a version. Cheap; borrows the specs.
-#[derive(Clone, Copy, Debug)]
+/// One server: an engine of the bundle, a version and the session settings the lexical spec refers to
+/// (`sql_mode`, `standard_conforming_strings`, `QUOTED_IDENTIFIER`). Borrows the specs.
+#[derive(Clone, Debug)]
 pub struct Profile<'s> {
     specs: &'s Specs,
     engine: &'s str,
     version: Version,
+    settings: BTreeMap<String, String>,
 }
 
 impl Specs {
@@ -105,6 +110,7 @@ impl Specs {
             specs: self,
             engine,
             version,
+            settings: BTreeMap::new(),
         })
     }
 }
@@ -117,6 +123,55 @@ impl<'s> Profile<'s> {
 
     pub fn version(&self) -> Version {
         self.version
+    }
+
+    /// This profile with a session setting's current value as text (`@@sql_mode`: a comma-separated list).
+    pub fn with_setting(mut self, name: &str, value: &str) -> Self {
+        self.settings.insert(name.to_owned(), value.to_owned());
+        self
+    }
+
+    pub fn settings(&self) -> &BTreeMap<String, String> {
+        &self.settings
+    }
+
+    fn lexer(&self) -> Result<Lexer<'_>> {
+        let engine = &self.specs.engines[self.engine];
+        let lexical = engine
+            .lexical
+            .as_ref()
+            .and_then(|id| self.specs.lexicals.get(id))
+            .ok_or_else(|| Error::NotFound(format!("lexical spec of engine {:?}", self.engine)))?;
+        Ok(Lexer::new(lexical, self.version, &self.settings))
+    }
+
+    /// The tokens of `sql` (database-specs README, "Lexing and splitting"). Fails with `NotFound` when the
+    /// engine has no lexical spec.
+    pub fn tokens(&self, sql: &str) -> Result<Vec<Token<'_>>> {
+        Ok(self.lexer()?.tokens(sql))
+    }
+
+    /// The statements (or batches) of a script a client sends, in order.
+    pub fn split(&self, sql: &str) -> Result<Vec<Unit>> {
+        Ok(self.lexer()?.split(sql))
+    }
+
+    /// The tokens as JSON, like `dbspecs show tokens --json` (its `tokens` array): `[{"kind", "start", "end",
+    /// "text", "sub"?, "version"?, "terminator"?, "count"?, "unterminated"?}]`.
+    pub fn tokens_json(&self, sql: &str) -> Result<String> {
+        let tokens: Vec<Value> = self
+            .tokens(sql)?
+            .iter()
+            .map(|t| token_json(sql, t))
+            .collect();
+        Ok(Value::Array(tokens).to_string())
+    }
+
+    /// The units as JSON, like `dbspecs show split --json` (its `units` array): `[{"kind", "start", "end",
+    /// "text", "repeat"?}]`.
+    pub fn split_json(&self, sql: &str) -> Result<String> {
+        let units: Vec<Value> = self.split(sql)?.iter().map(|u| unit_json(sql, u)).collect();
+        Ok(Value::Array(units).to_string())
     }
 
     /// The engine's display name (`MySQL`, ...).
@@ -228,12 +283,48 @@ impl<'s> Profile<'s> {
     }
 }
 
+pub(crate) fn token_json(sql: &str, t: &Token<'_>) -> Value {
+    let mut m = Map::new();
+    m.insert("kind".into(), t.kind.as_str().into());
+    m.insert("start".into(), t.start.into());
+    m.insert("end".into(), t.end.into());
+    m.insert("text".into(), sql[t.start..t.end].into());
+    if let Some(sub) = t.sub {
+        m.insert("sub".into(), sub.into());
+    }
+    if let Some(v) = t.version {
+        m.insert("version".into(), v.to_string().into());
+    }
+    if let Some(term) = &t.terminator {
+        m.insert("terminator".into(), term.as_str().into());
+    }
+    if let Some(count) = t.count {
+        m.insert("count".into(), count.into());
+    }
+    if t.unterminated {
+        m.insert("unterminated".into(), true.into());
+    }
+    Value::Object(m)
+}
+
+pub(crate) fn unit_json(sql: &str, u: &Unit) -> Value {
+    let mut m = Map::new();
+    m.insert("kind".into(), u.kind.as_str().into());
+    m.insert("start".into(), u.start.into());
+    m.insert("end".into(), u.end.into());
+    m.insert("text".into(), sql[u.start..u.end].into());
+    if let Some(repeat) = u.repeat {
+        m.insert("repeat".into(), repeat.into());
+    }
+    Value::Object(m)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const BUNDLE: &str = r#"{
-        "format_version": 2,
+        "format_version": 3,
         "engines": {"e": {"name": "Engine"}, "other": {}},
         "capabilities": {
             "dml.returning": {"title": "RETURNING", "support": {"e": [
@@ -361,7 +452,7 @@ mod tests {
         ];
         for caps in bad {
             let json =
-                format!(r#"{{"format_version": 2, "engines": {{}}, "capabilities": {caps}}}"#);
+                format!(r#"{{"format_version": 3, "engines": {{}}, "capabilities": {caps}}}"#);
             assert!(
                 matches!(Specs::from_bytes(json.as_bytes()), Err(Error::Parse(_))),
                 "{caps}"

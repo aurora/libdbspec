@@ -8,11 +8,12 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::lexical::{Lexical, LexicalDoc};
 use crate::profile::Support;
 use crate::version::{Range, Version, parse_components};
 
 /// `format_version`s of the bundle this library implements (database-specs `BUNDLE-FORMAT.md`).
-pub const SUPPORTED_FORMAT_VERSIONS: &[u64] = &[2];
+pub const SUPPORTED_FORMAT_VERSIONS: &[u64] = &[3];
 
 /// The loaded bundle. Immutable after loading; `Send + Sync`, so one instance can serve every thread.
 #[derive(Debug)]
@@ -21,6 +22,8 @@ pub struct Specs {
     pub(crate) engines: BTreeMap<String, Engine>,
     pub(crate) protocols: BTreeMap<String, Protocol>,
     pub(crate) capabilities: BTreeMap<String, Capability>,
+    /// Lexical specs by id.
+    pub(crate) lexicals: BTreeMap<String, Lexical>,
     /// Keyword lists per engine, sorted by version.
     pub(crate) keywords: BTreeMap<String, Vec<KeywordList>>,
 }
@@ -29,6 +32,8 @@ pub struct Specs {
 #[derive(Debug)]
 pub(crate) struct Engine {
     pub(crate) name: String,
+    /// Id of the engine's lexical spec.
+    pub(crate) lexical: Option<String>,
     /// Ids of the wire protocols the engine speaks.
     pub(crate) protocols: Vec<String>,
     /// `identification.version_query`; `None` means the handshake's version text.
@@ -86,12 +91,15 @@ struct BundleDoc {
     capabilities: BTreeMap<String, CapabilityDoc>,
     #[serde(default)]
     keywords: BTreeMap<String, BTreeMap<String, KeywordsDoc>>,
+    #[serde(default)]
+    lexical: BTreeMap<String, LexicalDoc>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct EngineDoc {
     name: String,
+    lexical: Option<String>,
     protocols: Vec<ProfileDoc>,
     identification: IdentificationDoc,
 }
@@ -174,6 +182,7 @@ impl Specs {
                 id,
                 Engine {
                     name: engine.name,
+                    lexical: engine.lexical,
                     protocols: engine.protocols.into_iter().map(|p| p.id).collect(),
                     version_query: engine.identification.version_query,
                     version_pattern,
@@ -195,6 +204,19 @@ impl Specs {
                     detection_order: protocol.detection_order,
                 },
             );
+        }
+        let mut lexicals = BTreeMap::new();
+        for (id, lexical) in doc.lexical {
+            lexicals.insert(id.clone(), Lexical::from_doc(&id, lexical)?);
+        }
+        for (id, engine) in &engines {
+            if let Some(lexical) = &engine.lexical
+                && !lexicals.contains_key(lexical)
+            {
+                return Err(Error::Parse(format!(
+                    "engines.{id}.lexical: unknown lexical spec {lexical:?}"
+                )));
+            }
         }
         let mut capabilities = BTreeMap::new();
         for (id, capability) in doc.capabilities {
@@ -251,6 +273,7 @@ impl Specs {
             engines,
             protocols,
             capabilities,
+            lexicals,
             keywords,
         })
     }
@@ -299,8 +322,8 @@ mod tests {
     #[test]
     fn loads_minimal_bundle() {
         let specs =
-            Specs::from_bytes(br#"{"format_version": 2, "engines": {"b": {}, "a": {}}}"#).unwrap();
-        assert_eq!(specs.format_version(), 2);
+            Specs::from_bytes(br#"{"format_version": 3, "engines": {"b": {}, "a": {}}}"#).unwrap();
+        assert_eq!(specs.format_version(), 3);
         assert_eq!(specs.engine_ids(), ["a", "b"]);
         assert!(specs.protocol_ids().is_empty());
     }
@@ -308,7 +331,7 @@ mod tests {
     #[test]
     fn ignores_unknown_sections_and_fields() {
         let specs = Specs::from_bytes(
-            br#"{"format_version": 2, "later": [1, 2],
+            br#"{"format_version": 3, "later": [1, 2],
                  "engines": {"e": {"name": "E", "protocols": [{"id": "p", "default_port": 1}],
                                    "identification": {"notes": ["x"]}}},
                  "protocols": {"p": {"name": "P", "types": {}}}}"#,
@@ -321,10 +344,10 @@ mod tests {
 
     #[test]
     fn rejects_unknown_format_version() {
-        let err = Specs::from_bytes(br#"{"format_version": 1, "engines": {}}"#).unwrap_err();
-        assert!(matches!(err, Error::UnsupportedFormat { found: Some(1) }));
-        let err = Specs::from_bytes(br#"{"format_version": 3, "engines": {}}"#).unwrap_err();
-        assert!(matches!(err, Error::UnsupportedFormat { found: Some(3) }));
+        let err = Specs::from_bytes(br#"{"format_version": 2, "engines": {}}"#).unwrap_err();
+        assert!(matches!(err, Error::UnsupportedFormat { found: Some(2) }));
+        let err = Specs::from_bytes(br#"{"format_version": 4, "engines": {}}"#).unwrap_err();
+        assert!(matches!(err, Error::UnsupportedFormat { found: Some(4) }));
     }
 
     #[test]
@@ -337,7 +360,7 @@ mod tests {
     fn rejects_invalid_json_and_structure() {
         assert!(matches!(Specs::from_bytes(b"{"), Err(Error::Parse(_))));
         assert!(matches!(
-            Specs::from_bytes(br#"{"format_version": 2}"#),
+            Specs::from_bytes(br#"{"format_version": 3}"#),
             Err(Error::Parse(_))
         ));
     }
@@ -346,7 +369,7 @@ mod tests {
     fn rejects_bad_version_patterns() {
         for pattern in [r#"([0-9]+"#, r#"^([0-9]+)\\.([0-9]+)"#] {
             let json = format!(
-                r#"{{"format_version": 2, "engines": {{"e": {{"identification": {{"version_pattern": "{pattern}"}}}}}}}}"#
+                r#"{{"format_version": 3, "engines": {{"e": {{"identification": {{"version_pattern": "{pattern}"}}}}}}}}"#
             );
             let err = Specs::from_bytes(json.as_bytes()).unwrap_err();
             assert!(
@@ -359,7 +382,7 @@ mod tests {
     #[test]
     fn rejects_unknown_engine_in_detection_order() {
         let err = Specs::from_bytes(
-            br#"{"format_version": 2, "engines": {"a": {}},
+            br#"{"format_version": 3, "engines": {"a": {}},
                  "protocols": {"p": {"detection_order": ["a", "b"]}}}"#,
         )
         .unwrap_err();

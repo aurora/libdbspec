@@ -127,7 +127,7 @@ mod tests {
     /// Two engines on one protocol like MariaDB and MySQL, one that only has the handshake like Sphinx,
     /// and an engine alone on its protocol with an optional patch group like PostgreSQL.
     const BUNDLE: &str = r#"{
-        "format_version": 2,
+        "format_version": 3,
         "engines": {
             "derived": {"protocols": [{"id": "wire"}], "identification": {
                 "version_query": "SELECT VERSION()", "version_pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)-Derived"}},

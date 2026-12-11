@@ -7,6 +7,7 @@
 
 
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -14,7 +15,7 @@
 #define DBSPEC_ABI_VERSION_MAJOR 0
 
 // Minor version of the C ABI. Grows when functions are added within one major version.
-#define DBSPEC_ABI_VERSION_MINOR 3
+#define DBSPEC_ABI_VERSION_MINOR 4
 
 // Status code returned by every fallible C function. `0` is success.
 //
@@ -91,12 +92,72 @@ typedef int32_t DbspecKeyword;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
+// What a token is (`dbspec_token_list_get`).
+enum DbspecTokenKind
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  DBSPEC_TOKEN_KIND_WHITESPACE = 0,
+  // Line, block and hint comments, and executable comments the server's version does not run.
+  DBSPEC_TOKEN_KIND_COMMENT = 1,
+  // The opening of an executable comment whose content is SQL (`/*!80013`).
+  DBSPEC_TOKEN_KIND_EXECUTABLE_OPEN = 2,
+  DBSPEC_TOKEN_KIND_EXECUTABLE_CLOSE = 3,
+  DBSPEC_TOKEN_KIND_STRING = 4,
+  // A quoted identifier.
+  DBSPEC_TOKEN_KIND_IDENTIFIER = 5,
+  // An unquoted identifier or keyword (`dbspec_profile_keyword` tells which).
+  DBSPEC_TOKEN_KIND_WORD = 6,
+  DBSPEC_TOKEN_KIND_NUMBER = 7,
+  DBSPEC_TOKEN_KIND_PARAMETER = 8,
+  DBSPEC_TOKEN_KIND_VARIABLE = 9,
+  DBSPEC_TOKEN_KIND_OPERATOR = 10,
+  DBSPEC_TOKEN_KIND_PUNCTUATION = 11,
+  DBSPEC_TOKEN_KIND_TERMINATOR = 12,
+  // A client-side command that changes the terminator (`DELIMITER $$`); never sent to the server.
+  DBSPEC_TOKEN_KIND_DELIMITER_COMMAND = 13,
+  // A client-side batch separator line (`GO`), with the line break before it; never sent to the server.
+  DBSPEC_TOKEN_KIND_BATCH_SEPARATOR = 14,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum DbspecTokenKind DbspecTokenKind;
+#else
+typedef int32_t DbspecTokenKind;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+// What a unit of a split script is (`dbspec_unit_list_get`).
+enum DbspecUnitKind
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  DBSPEC_UNIT_KIND_STATEMENT = 0,
+  // A batch (dialects with a batch separator, such as T-SQL `GO`).
+  DBSPEC_UNIT_KIND_BATCH = 1,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum DbspecUnitKind DbspecUnitKind;
+#else
+typedef int32_t DbspecUnitKind;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
 // One server: an engine and a version (`dbspec_profile_new`). Immutable; it keeps the bundle it was
 // created from alive, so it stays valid after `dbspec_specs_free`. Use one per connection.
 typedef struct DbspecProfile DbspecProfile;
 
 // A loaded bundle. Immutable; one handle may be used from several threads at the same time.
 typedef struct DbspecSpecs DbspecSpecs;
+
+// The tokens of an input (`dbspec_profile_tokens`). Immutable.
+typedef struct DbspecTokenList DbspecTokenList;
+
+// The units of a split script (`dbspec_profile_split`). Immutable.
+typedef struct DbspecUnitList DbspecUnitList;
 
 // A detected server (`dbspec_detect`).
 typedef struct DbspecDetected {
@@ -107,6 +168,39 @@ typedef struct DbspecDetected {
   uint32_t minor;
   uint32_t patch;
 } DbspecDetected;
+
+// A token: bytes `start..end` of the input. Strings are owned by the token list.
+typedef struct DbspecToken {
+  DbspecTokenKind kind;
+  size_t start;
+  size_t end;
+  // String / identifier / comment / number / parameter / variable kind (`national`, `line`, `hex`, ...), or
+  // NULL.
+  const char *sub;
+  // A quote or comment that reaches the end of the input without its close.
+  bool unterminated;
+  // `EXECUTABLE_OPEN` with a version gate: `major.minor.patch` are set.
+  bool has_version;
+  uint32_t major;
+  uint32_t minor;
+  uint32_t patch;
+  // `DELIMITER_COMMAND`: the new terminator; otherwise NULL.
+  const char *terminator;
+  // `BATCH_SEPARATOR` with a repeat count: `count` is set.
+  bool has_count;
+  uint64_t count;
+} DbspecToken;
+
+// A unit a client sends: bytes `start..end` of the input, from its first to its last token that is not
+// whitespace (without the terminator).
+typedef struct DbspecUnit {
+  DbspecUnitKind kind;
+  size_t start;
+  size_t end;
+  // Batches: the separator gave a repeat count (`GO 3`); send the batch `repeat` times.
+  bool has_repeat;
+  uint64_t repeat;
+} DbspecUnit;
 
 #ifdef __cplusplus
 extern "C" {
@@ -269,6 +363,110 @@ DbspecStatus dbspec_profile_keyword(const struct DbspecProfile *profile,
 // `profile` must be NULL or a live handle; `out` NULL or valid for writes.
 DbspecStatus dbspec_profile_json(const struct DbspecProfile *profile,
                                  char **out);
+
+// A new profile: `profile` with a session setting's current value (`sql_mode` from `SELECT @@sql_mode`, a
+// comma-separated list; `standard_conforming_strings`; `QUOTED_IDENTIFIER`). Profiles are immutable; create a
+// new one when the session changes a setting.
+//
+// On success `*out` receives a handle to free with `dbspec_profile_free`; on failure it is set to NULL.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `name` and `value` NULL or NUL-terminated strings; `out` NULL or
+// valid for writes.
+DbspecStatus dbspec_profile_with_setting(const struct DbspecProfile *profile,
+                                         const char *name,
+                                         const char *value,
+                                         struct DbspecProfile **out);
+
+// The tokens of `len` bytes of UTF-8 SQL at `sql` (database-specs README, "Lexing and splitting").
+//
+// On success `*out` receives a list to free with `dbspec_token_list_free`; on failure it is set to NULL.
+// Input that is not valid UTF-8 fails with `DBSPEC_STATUS_INVALID_ARGUMENT`.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `sql` valid for reads of `len` bytes (NULL only if `len` is 0);
+// `out` NULL or valid for writes.
+DbspecStatus dbspec_profile_tokens(const struct DbspecProfile *profile,
+                                   const char *sql,
+                                   size_t len,
+                                   struct DbspecTokenList **out);
+
+// The number of tokens in a list; 0 for NULL.
+//
+// # Safety
+// `list` must be NULL or a live list.
+size_t dbspec_token_list_len(const struct DbspecTokenList *list);
+
+// Token number `index` (from 0), copied to `*out`. Its strings stay valid until the list is freed.
+//
+// # Safety
+// `list` must be NULL or a live list; `out` NULL or valid for writes.
+DbspecStatus dbspec_token_list_get(const struct DbspecTokenList *list,
+                                   size_t index,
+                                   struct DbspecToken *out);
+
+// Frees a token list. NULL is ignored.
+//
+// # Safety
+// `list` must be NULL or a list from `dbspec_profile_tokens` that has not been freed.
+void dbspec_token_list_free(struct DbspecTokenList *list);
+
+// The units a client sends for a script of `len` bytes of UTF-8 SQL: statements, or batches where the
+// dialect has a batch separator. Delimiter commands and batch separators are consumed, never sent.
+//
+// On success `*out` receives a list to free with `dbspec_unit_list_free`; on failure it is set to NULL.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `sql` valid for reads of `len` bytes (NULL only if `len` is 0);
+// `out` NULL or valid for writes.
+DbspecStatus dbspec_profile_split(const struct DbspecProfile *profile,
+                                  const char *sql,
+                                  size_t len,
+                                  struct DbspecUnitList **out);
+
+// The number of units in a list; 0 for NULL.
+//
+// # Safety
+// `list` must be NULL or a live list.
+size_t dbspec_unit_list_len(const struct DbspecUnitList *list);
+
+// Unit number `index` (from 0), copied to `*out`.
+//
+// # Safety
+// `list` must be NULL or a live list; `out` NULL or valid for writes.
+DbspecStatus dbspec_unit_list_get(const struct DbspecUnitList *list,
+                                  size_t index,
+                                  struct DbspecUnit *out);
+
+// Frees a unit list. NULL is ignored.
+//
+// # Safety
+// `list` must be NULL or a list from `dbspec_profile_split` that has not been freed.
+void dbspec_unit_list_free(struct DbspecUnitList *list);
+
+// The tokens as JSON, like `dbspecs show tokens --json` (its `tokens` array): `[{"kind", "start", "end",
+// "text", "sub"?, "version"?, "terminator"?, "count"?, "unterminated"?}]`, offsets in bytes.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// As `dbspec_profile_tokens`.
+DbspecStatus dbspec_profile_tokens_json(const struct DbspecProfile *profile,
+                                        const char *sql,
+                                        size_t len,
+                                        char **out);
+
+// The units as JSON, like `dbspecs show split --json` (its `units` array): `[{"kind", "start", "end", "text",
+// "repeat"?}]`, offsets in bytes.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// As `dbspec_profile_split`.
+DbspecStatus dbspec_profile_split_json(const struct DbspecProfile *profile,
+                                       const char *sql,
+                                       size_t len,
+                                       char **out);
 
 #ifdef __cplusplus
 }  // extern "C"

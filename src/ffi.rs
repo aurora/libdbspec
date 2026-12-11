@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use crate::detect::DetectionQuery;
 use crate::error::{DbspecStatus, Error, Result};
+use crate::lexer::{Token, TokenKind, Unit, UnitKind};
 use crate::profile::{KeywordStatus, Profile, Support};
 use crate::specs::Specs;
 use crate::version::Version;
@@ -22,7 +23,7 @@ use crate::version::Version;
 /// Major version of the C ABI. Changes only when the ABI breaks; `0` while the ABI is not stable yet.
 pub const DBSPEC_ABI_VERSION_MAJOR: u32 = 0;
 /// Minor version of the C ABI. Grows when functions are added within one major version.
-pub const DBSPEC_ABI_VERSION_MINOR: u32 = 3;
+pub const DBSPEC_ABI_VERSION_MINOR: u32 = 4;
 
 /// A loaded bundle. Immutable; one handle may be used from several threads at the same time.
 pub struct DbspecSpecs {
@@ -64,11 +65,16 @@ pub struct DbspecProfile {
     specs: Arc<Specs>,
     engine: String,
     version: Version,
+    settings: Vec<(String, String)>,
 }
 
 impl DbspecProfile {
     fn profile(&self) -> Result<Profile<'_>> {
-        self.specs.profile(&self.engine, self.version)
+        let profile = self.specs.profile(&self.engine, self.version)?;
+        Ok(self
+            .settings
+            .iter()
+            .fold(profile, |p, (name, value)| p.with_setting(name, value)))
     }
 }
 
@@ -523,6 +529,7 @@ pub unsafe extern "C" fn dbspec_profile_new(
             specs: Arc::clone(&handle.inner),
             engine: engine.to_owned(),
             version,
+            settings: Vec::new(),
         }));
         Ok(())
     })
@@ -616,6 +623,445 @@ pub unsafe extern "C" fn dbspec_profile_json(
     })
 }
 
+/// What a token is (`dbspec_token_list_get`).
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbspecTokenKind {
+    Whitespace = 0,
+    /// Line, block and hint comments, and executable comments the server's version does not run.
+    Comment = 1,
+    /// The opening of an executable comment whose content is SQL (`/*!80013`).
+    ExecutableOpen = 2,
+    ExecutableClose = 3,
+    String = 4,
+    /// A quoted identifier.
+    Identifier = 5,
+    /// An unquoted identifier or keyword (`dbspec_profile_keyword` tells which).
+    Word = 6,
+    Number = 7,
+    Parameter = 8,
+    Variable = 9,
+    Operator = 10,
+    Punctuation = 11,
+    Terminator = 12,
+    /// A client-side command that changes the terminator (`DELIMITER $$`); never sent to the server.
+    DelimiterCommand = 13,
+    /// A client-side batch separator line (`GO`), with the line break before it; never sent to the server.
+    BatchSeparator = 14,
+}
+
+impl From<TokenKind> for DbspecTokenKind {
+    fn from(kind: TokenKind) -> Self {
+        match kind {
+            TokenKind::Whitespace => DbspecTokenKind::Whitespace,
+            TokenKind::Comment => DbspecTokenKind::Comment,
+            TokenKind::ExecutableOpen => DbspecTokenKind::ExecutableOpen,
+            TokenKind::ExecutableClose => DbspecTokenKind::ExecutableClose,
+            TokenKind::String => DbspecTokenKind::String,
+            TokenKind::Identifier => DbspecTokenKind::Identifier,
+            TokenKind::Word => DbspecTokenKind::Word,
+            TokenKind::Number => DbspecTokenKind::Number,
+            TokenKind::Parameter => DbspecTokenKind::Parameter,
+            TokenKind::Variable => DbspecTokenKind::Variable,
+            TokenKind::Operator => DbspecTokenKind::Operator,
+            TokenKind::Punctuation => DbspecTokenKind::Punctuation,
+            TokenKind::Terminator => DbspecTokenKind::Terminator,
+            TokenKind::DelimiterCommand => DbspecTokenKind::DelimiterCommand,
+            TokenKind::BatchSeparator => DbspecTokenKind::BatchSeparator,
+        }
+    }
+}
+
+/// A token: bytes `start..end` of the input. Strings are owned by the token list.
+#[repr(C)]
+pub struct DbspecToken {
+    pub kind: DbspecTokenKind,
+    pub start: usize,
+    pub end: usize,
+    /// String / identifier / comment / number / parameter / variable kind (`national`, `line`, `hex`, ...), or
+    /// NULL.
+    pub sub: *const c_char,
+    /// A quote or comment that reaches the end of the input without its close.
+    pub unterminated: bool,
+    /// `EXECUTABLE_OPEN` with a version gate: `major.minor.patch` are set.
+    pub has_version: bool,
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+    /// `DELIMITER_COMMAND`: the new terminator; otherwise NULL.
+    pub terminator: *const c_char,
+    /// `BATCH_SEPARATOR` with a repeat count: `count` is set.
+    pub has_count: bool,
+    pub count: u64,
+}
+
+/// The tokens of an input (`dbspec_profile_tokens`). Immutable.
+pub struct DbspecTokenList {
+    tokens: Vec<DbspecToken>,
+    /// Owns the strings the tokens point to.
+    _strings: Vec<CString>,
+}
+
+// SAFETY: the raw pointers point into `_strings`, which the list owns and never changes.
+unsafe impl Send for DbspecTokenList {}
+// SAFETY: as above; the list is immutable.
+unsafe impl Sync for DbspecTokenList {}
+
+impl DbspecTokenList {
+    fn new(tokens: &[Token<'_>]) -> Result<Self> {
+        let mut strings = Vec::new();
+        let mut keep = |s: &str| -> Result<*const c_char> {
+            let c = CString::new(s)
+                .map_err(|_| Error::InvalidArgument("string contains NUL".to_owned()))?;
+            let ptr = c.as_ptr();
+            strings.push(c);
+            Ok(ptr)
+        };
+        let mut out = Vec::with_capacity(tokens.len());
+        for t in tokens {
+            let version = t.version;
+            out.push(DbspecToken {
+                kind: t.kind.into(),
+                start: t.start,
+                end: t.end,
+                sub: t
+                    .sub
+                    .map(&mut keep)
+                    .transpose()?
+                    .unwrap_or(std::ptr::null()),
+                unterminated: t.unterminated,
+                has_version: version.is_some(),
+                major: version.map_or(0, |v| v.major),
+                minor: version.map_or(0, |v| v.minor),
+                patch: version.map_or(0, |v| v.patch),
+                terminator: t
+                    .terminator
+                    .as_deref()
+                    .map(&mut keep)
+                    .transpose()?
+                    .unwrap_or(std::ptr::null()),
+                has_count: t.count.is_some(),
+                count: t.count.unwrap_or(0),
+            });
+        }
+        Ok(DbspecTokenList {
+            tokens: out,
+            _strings: strings,
+        })
+    }
+}
+
+/// What a unit of a split script is (`dbspec_unit_list_get`).
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbspecUnitKind {
+    Statement = 0,
+    /// A batch (dialects with a batch separator, such as T-SQL `GO`).
+    Batch = 1,
+}
+
+/// A unit a client sends: bytes `start..end` of the input, from its first to its last token that is not
+/// whitespace (without the terminator).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DbspecUnit {
+    pub kind: DbspecUnitKind,
+    pub start: usize,
+    pub end: usize,
+    /// Batches: the separator gave a repeat count (`GO 3`); send the batch `repeat` times.
+    pub has_repeat: bool,
+    pub repeat: u64,
+}
+
+impl From<&Unit> for DbspecUnit {
+    fn from(u: &Unit) -> Self {
+        DbspecUnit {
+            kind: match u.kind {
+                UnitKind::Statement => DbspecUnitKind::Statement,
+                UnitKind::Batch => DbspecUnitKind::Batch,
+            },
+            start: u.start,
+            end: u.end,
+            has_repeat: u.repeat.is_some(),
+            repeat: u.repeat.unwrap_or(0),
+        }
+    }
+}
+
+/// The units of a split script (`dbspec_profile_split`). Immutable.
+pub struct DbspecUnitList {
+    units: Vec<DbspecUnit>,
+}
+
+/// Reads `len` bytes of UTF-8 input.
+///
+/// # Safety
+/// `data` must be valid for reads of `len` bytes (it may be NULL only if `len` is 0).
+unsafe fn input_arg<'a>(data: *const c_char, len: usize) -> Result<&'a str> {
+    let bytes: &[u8] = if len == 0 {
+        &[]
+    } else if data.is_null() {
+        return Err(Error::InvalidArgument("sql is NULL".to_owned()));
+    } else {
+        // SAFETY: valid for `len` bytes per the caller's contract.
+        unsafe { std::slice::from_raw_parts(data.cast(), len) }
+    };
+    std::str::from_utf8(bytes)
+        .map_err(|e| Error::InvalidArgument(format!("sql is not valid UTF-8: {e}")))
+}
+
+/// A new profile: `profile` with a session setting's current value (`sql_mode` from `SELECT @@sql_mode`, a
+/// comma-separated list; `standard_conforming_strings`; `QUOTED_IDENTIFIER`). Profiles are immutable; create a
+/// new one when the session changes a setting.
+///
+/// On success `*out` receives a handle to free with `dbspec_profile_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `name` and `value` NULL or NUL-terminated strings; `out` NULL or
+/// valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_with_setting(
+    profile: *const DbspecProfile,
+    name: *const c_char,
+    value: *const c_char,
+    out: *mut *mut DbspecProfile,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let name = unsafe { str_arg(name, "name") }?;
+        // SAFETY: forwarded caller contract.
+        let value = unsafe { str_arg(value, "value") }?;
+        let mut settings: Vec<(String, String)> = profile
+            .settings
+            .iter()
+            .filter(|(n, _)| n != name)
+            .cloned()
+            .collect();
+        settings.push((name.to_owned(), value.to_owned()));
+        *out = Box::into_raw(Box::new(DbspecProfile {
+            specs: Arc::clone(&profile.specs),
+            engine: profile.engine.clone(),
+            version: profile.version,
+            settings,
+        }));
+        Ok(())
+    })
+}
+
+/// The tokens of `len` bytes of UTF-8 SQL at `sql` (database-specs README, "Lexing and splitting").
+///
+/// On success `*out` receives a list to free with `dbspec_token_list_free`; on failure it is set to NULL.
+/// Input that is not valid UTF-8 fails with `DBSPEC_STATUS_INVALID_ARGUMENT`.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `sql` valid for reads of `len` bytes (NULL only if `len` is 0);
+/// `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_tokens(
+    profile: *const DbspecProfile,
+    sql: *const c_char,
+    len: usize,
+    out: *mut *mut DbspecTokenList,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let sql = unsafe { input_arg(sql, len) }?;
+        let profile = profile.profile()?;
+        let tokens = profile.tokens(sql)?;
+        *out = Box::into_raw(Box::new(DbspecTokenList::new(&tokens)?));
+        Ok(())
+    })
+}
+
+/// The number of tokens in a list; 0 for NULL.
+///
+/// # Safety
+/// `list` must be NULL or a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_token_list_len(list: *const DbspecTokenList) -> usize {
+    // SAFETY: a live list per the caller's contract when non-NULL.
+    unsafe { list.as_ref() }.map_or(0, |l| l.tokens.len())
+}
+
+/// Token number `index` (from 0), copied to `*out`. Its strings stay valid until the list is freed.
+///
+/// # Safety
+/// `list` must be NULL or a live list; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_token_list_get(
+    list: *const DbspecTokenList,
+    index: usize,
+    out: *mut DbspecToken,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        // SAFETY: a live list per the caller's contract when non-NULL.
+        let list = unsafe { list.as_ref() }
+            .ok_or_else(|| Error::InvalidArgument("list is NULL".to_owned()))?;
+        let token = list.tokens.get(index).ok_or_else(|| {
+            Error::InvalidArgument(format!(
+                "index {index} >= token count {}",
+                list.tokens.len()
+            ))
+        })?;
+        *out = DbspecToken { ..*token };
+        Ok(())
+    })
+}
+
+/// Frees a token list. NULL is ignored.
+///
+/// # Safety
+/// `list` must be NULL or a list from `dbspec_profile_tokens` that has not been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_token_list_free(list: *mut DbspecTokenList) {
+    if !list.is_null() {
+        // SAFETY: allocated by `Box::into_raw`, per the caller's contract.
+        drop(unsafe { Box::from_raw(list) });
+    }
+}
+
+/// The units a client sends for a script of `len` bytes of UTF-8 SQL: statements, or batches where the
+/// dialect has a batch separator. Delimiter commands and batch separators are consumed, never sent.
+///
+/// On success `*out` receives a list to free with `dbspec_unit_list_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `sql` valid for reads of `len` bytes (NULL only if `len` is 0);
+/// `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_split(
+    profile: *const DbspecProfile,
+    sql: *const c_char,
+    len: usize,
+    out: *mut *mut DbspecUnitList,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let sql = unsafe { input_arg(sql, len) }?;
+        let units = profile.profile()?.split(sql)?;
+        *out = Box::into_raw(Box::new(DbspecUnitList {
+            units: units.iter().map(DbspecUnit::from).collect(),
+        }));
+        Ok(())
+    })
+}
+
+/// The number of units in a list; 0 for NULL.
+///
+/// # Safety
+/// `list` must be NULL or a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_unit_list_len(list: *const DbspecUnitList) -> usize {
+    // SAFETY: a live list per the caller's contract when non-NULL.
+    unsafe { list.as_ref() }.map_or(0, |l| l.units.len())
+}
+
+/// Unit number `index` (from 0), copied to `*out`.
+///
+/// # Safety
+/// `list` must be NULL or a live list; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_unit_list_get(
+    list: *const DbspecUnitList,
+    index: usize,
+    out: *mut DbspecUnit,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        // SAFETY: a live list per the caller's contract when non-NULL.
+        let list = unsafe { list.as_ref() }
+            .ok_or_else(|| Error::InvalidArgument("list is NULL".to_owned()))?;
+        *out = *list.units.get(index).ok_or_else(|| {
+            Error::InvalidArgument(format!("index {index} >= unit count {}", list.units.len()))
+        })?;
+        Ok(())
+    })
+}
+
+/// Frees a unit list. NULL is ignored.
+///
+/// # Safety
+/// `list` must be NULL or a list from `dbspec_profile_split` that has not been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_unit_list_free(list: *mut DbspecUnitList) {
+    if !list.is_null() {
+        // SAFETY: allocated by `Box::into_raw`, per the caller's contract.
+        drop(unsafe { Box::from_raw(list) });
+    }
+}
+
+/// The tokens as JSON, like `dbspecs show tokens --json` (its `tokens` array): `[{"kind", "start", "end",
+/// "text", "sub"?, "version"?, "terminator"?, "count"?, "unterminated"?}]`, offsets in bytes.
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// As `dbspec_profile_tokens`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_tokens_json(
+    profile: *const DbspecProfile,
+    sql: *const c_char,
+    len: usize,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let sql = unsafe { input_arg(sql, len) }?;
+        *out = into_c_string(profile.profile()?.tokens_json(sql)?)?;
+        Ok(())
+    })
+}
+
+/// The units as JSON, like `dbspecs show split --json` (its `units` array): `[{"kind", "start", "end", "text",
+/// "repeat"?}]`, offsets in bytes.
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// As `dbspec_profile_split`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_split_json(
+    profile: *const DbspecProfile,
+    sql: *const c_char,
+    len: usize,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let sql = unsafe { input_arg(sql, len) }?;
+        *out = into_c_string(profile.profile()?.split_json(sql)?)?;
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,7 +1089,7 @@ mod tests {
     #[test]
     fn load_query_and_free() {
         let (status, handle) =
-            load(r#"{"format_version": 2, "engines": {"mysql": {}, "a\"b": {}}}"#);
+            load(r#"{"format_version": 3, "engines": {"mysql": {}, "a\"b": {}}}"#);
         assert_eq!(status, DbspecStatus::Ok);
         assert!(!handle.is_null());
         assert_eq!(last_error(), None);
@@ -653,7 +1099,7 @@ mod tests {
             unsafe { dbspec_specs_format_version(handle, &mut version) },
             DbspecStatus::Ok
         );
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
 
         let mut json = ptr::null_mut();
         assert_eq!(
@@ -676,7 +1122,7 @@ mod tests {
         assert!(last_error().unwrap().contains("format_version 99"));
 
         // The next successful call clears the message.
-        let (status, handle) = load(r#"{"format_version": 2, "engines": {}}"#);
+        let (status, handle) = load(r#"{"format_version": 3, "engines": {}}"#);
         assert_eq!(status, DbspecStatus::Ok);
         assert_eq!(last_error(), None);
         unsafe { dbspec_specs_free(handle) };
@@ -724,7 +1170,7 @@ mod tests {
     #[test]
     fn detection_in_two_steps() {
         let (status, handle) = load(
-            r#"{"format_version": 2,
+            r#"{"format_version": 3,
                 "engines": {
                     "a": {"protocols": [{"id": "p"}], "identification": {
                         "version_query": "SELECT v()", "version_pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)-A"}},
@@ -814,7 +1260,7 @@ mod tests {
     #[test]
     fn profile_outlives_specs() {
         let (status, handle) = load(
-            r#"{"format_version": 2, "engines": {"e": {"name": "E"}},
+            r#"{"format_version": 3, "engines": {"e": {"name": "E"}},
                 "capabilities": {"dml.returning": {"support": {"e": [{"since": "8", "status": "partial"}]}}},
                 "keywords": {"e": {"8.0.1": {"complete": true, "reserved": ["RANK"]}}}}"#,
         );
@@ -871,5 +1317,131 @@ mod tests {
             unsafe { dbspec_profile_keyword(ptr::null(), c"rank".as_ptr(), &mut keyword) },
             DbspecStatus::InvalidArgument
         );
+    }
+
+    #[test]
+    fn tokens_split_and_settings() {
+        let (status, handle) = load(
+            r#"{"format_version": 3, "engines": {"e": {"name": "E", "lexical": "l"}},
+                "lexical": {"l": {
+                    "identifiers": {"quotes": [{"open": "\"", "close": "\"", "escape": ["double"],
+                        "when": {"setting": "mode", "value": "QUOTES", "effect": "enables"}}],
+                        "word_pattern": "[a-z]+"},
+                    "strings": [{"kind": "string", "open": "'", "close": "'", "escape": ["double"]}],
+                    "comments": [{"kind": "line", "open": "--"}],
+                    "numbers": [{"pattern": "[0-9]+", "kind": "integer"}],
+                    "statements": {"terminator": ";", "client_delimiter_command": {"keyword": "DELIMITER"}}}}}"#,
+        );
+        assert_eq!(status, DbspecStatus::Ok);
+        let mut profile = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_profile_new(handle, c"e".as_ptr(), 1, 0, 0, &mut profile) },
+            DbspecStatus::Ok
+        );
+        unsafe { dbspec_specs_free(handle) };
+
+        let sql = "select 'a;b' -- c\n;\nDELIMITER //\nx;y//";
+        let mut list = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_profile_tokens(profile, sql.as_ptr().cast(), sql.len(), &mut list) },
+            DbspecStatus::Ok
+        );
+        let mut token = unsafe { std::mem::zeroed::<DbspecToken>() };
+        assert_eq!(
+            unsafe { dbspec_token_list_get(list, 2, &mut token) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(token.kind, DbspecTokenKind::String);
+        assert_eq!(&sql[token.start..token.end], "'a;b'");
+        assert_eq!(
+            unsafe { CStr::from_ptr(token.sub) }.to_str().unwrap(),
+            "string"
+        );
+        let kinds: Vec<DbspecTokenKind> = (0..unsafe { dbspec_token_list_len(list) })
+            .map(|i| {
+                assert_eq!(
+                    unsafe { dbspec_token_list_get(list, i, &mut token) },
+                    DbspecStatus::Ok
+                );
+                token.kind
+            })
+            .collect();
+        assert!(kinds.contains(&DbspecTokenKind::DelimiterCommand));
+        assert_eq!(
+            unsafe { dbspec_token_list_get(list, 999, &mut token) },
+            DbspecStatus::InvalidArgument
+        );
+        unsafe { dbspec_token_list_free(list) };
+
+        let mut units = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_profile_split(profile, sql.as_ptr().cast(), sql.len(), &mut units) },
+            DbspecStatus::Ok
+        );
+        let texts: Vec<&str> = (0..unsafe { dbspec_unit_list_len(units) })
+            .map(|i| {
+                let mut unit = DbspecUnit {
+                    kind: DbspecUnitKind::Batch,
+                    start: 0,
+                    end: 0,
+                    has_repeat: true,
+                    repeat: 9,
+                };
+                assert_eq!(
+                    unsafe { dbspec_unit_list_get(units, i, &mut unit) },
+                    DbspecStatus::Ok
+                );
+                assert_eq!(unit.kind, DbspecUnitKind::Statement);
+                assert!(!unit.has_repeat);
+                &sql[unit.start..unit.end]
+            })
+            .collect();
+        assert_eq!(texts, ["select 'a;b' -- c", "x;y"]);
+        unsafe { dbspec_unit_list_free(units) };
+
+        // "a" is a word without the setting and a quoted identifier with it.
+        let quoted = "\"a\"";
+        let mut with = ptr::null_mut();
+        assert_eq!(
+            unsafe {
+                dbspec_profile_with_setting(
+                    profile,
+                    c"mode".as_ptr(),
+                    c"x,quotes".as_ptr(),
+                    &mut with,
+                )
+            },
+            DbspecStatus::Ok
+        );
+        let mut json = ptr::null_mut();
+        assert_eq!(
+            unsafe {
+                dbspec_profile_tokens_json(with, quoted.as_ptr().cast(), quoted.len(), &mut json)
+            },
+            DbspecStatus::Ok
+        );
+        let text = unsafe { CStr::from_ptr(json) }.to_str().unwrap().to_owned();
+        assert!(text.contains(r#""kind":"identifier""#), "{text}");
+        unsafe { dbspec_string_free(json) };
+        assert_eq!(
+            unsafe {
+                dbspec_profile_tokens_json(profile, quoted.as_ptr().cast(), quoted.len(), &mut json)
+            },
+            DbspecStatus::Ok
+        );
+        let text = unsafe { CStr::from_ptr(json) }.to_str().unwrap().to_owned();
+        assert!(!text.contains("identifier"), "{text}");
+        unsafe { dbspec_string_free(json) };
+
+        let bad = [0xffu8, 0xfe];
+        assert_eq!(
+            unsafe {
+                dbspec_profile_split_json(profile, bad.as_ptr().cast(), bad.len(), &mut json)
+            },
+            DbspecStatus::InvalidArgument
+        );
+        assert!(json.is_null());
+        unsafe { dbspec_profile_free(with) };
+        unsafe { dbspec_profile_free(profile) };
     }
 }

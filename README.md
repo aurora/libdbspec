@@ -7,9 +7,10 @@ It holds no database facts of its own; a new engine or version is a change to da
 
 Status: early. The ABI is `0.x` and not stable yet. What exists: loading the bundle (format version
 check), the ABI basics (status codes, per-thread error messages, string ownership, no panics across the
-boundary), engine detection, and per server a profile with capability and keyword lookup. Next: the
-lexer (slice 1 in
-[ADR-0001](docs/adr/0001-rust-library-with-c-abi-over-the-database-specs-bundle.md)).
+boundary), engine detection, and per server a profile with capability and keyword lookup, a lexer and a
+statement splitter: slice 1 of
+[ADR-0001](docs/adr/0001-rust-library-with-c-abi-over-the-database-specs-bundle.md) is complete. Next: queries and
+operations (slice 2).
 
 ## Using it from C (or Pascal, .NET, ...)
 
@@ -76,13 +77,44 @@ dbspec_profile_free(profile);
 `UNKNOWN` means database-specs has not researched it, never that it is unsupported. Version ranges and
 which keyword list applies to an untested version follow database-specs' README, "Conventions".
 
+### Tokens and statement splitting
+
+Lexing depends on the server version and on session settings (`sql_mode` `ANSI_QUOTES` /
+`NO_BACKSLASH_ESCAPES`, `standard_conforming_strings`, `QUOTED_IDENTIFIER`). Read them from the session and give
+them to a new profile; profiles are immutable:
+
+```c
+DbspecProfile *session = NULL;              /* value: SELECT @@sql_mode */
+dbspec_profile_with_setting(profile, "sql_mode", "STRICT_TRANS_TABLES,ANSI_QUOTES", &session);
+
+DbspecUnitList *units = NULL;               /* what to send: statements, or T-SQL batches */
+dbspec_profile_split(session, script, strlen(script), &units);
+for (size_t i = 0; i < dbspec_unit_list_len(units); i++) {
+    DbspecUnit u;                           /* bytes u.start..u.end; DELIMITER / GO are consumed */
+    dbspec_unit_list_get(units, i, &u);
+    send(conn, script + u.start, u.end - u.start, u.has_repeat ? u.repeat : 1);
+}
+dbspec_unit_list_free(units);
+
+DbspecTokenList *tokens = NULL;             /* for highlighting: kind, byte offsets, sub-kind */
+dbspec_profile_tokens(session, text, strlen(text), &tokens);
+/* dbspec_token_list_len / dbspec_token_list_get / dbspec_token_list_free */
+```
+
+The lexer never fails on SQL: an unterminated string or comment runs to the end of the input and is flagged.
+Input must be UTF-8. JSON forms: `dbspec_profile_tokens_json`, `dbspec_profile_split_json` (the format of
+`dbspecs show tokens` / `split`). The rules (blocks such as `BEGIN ATOMIC ... END`, executable comments, `DELIMITER`,
+`GO`) come from the bundle: database-specs' README, "Lexing and splitting";
+[ADR-0002](docs/adr/0002-lexer-from-a-machine-readable-lexical-spec.md).
+
 ### Conventions
 
 - [`include/dbspec.h`](include/dbspec.h) is generated from `src/ffi.rs` by cbindgen and checked in.
 - Builds: `libdbspec.so` / `dbspec.dll` / `libdbspec.dylib` (cdylib) and `libdbspec.a` (staticlib).
 - Strings are UTF-8. Strings the library returns through `char **out` are freed with `dbspec_string_free`.
 - Every fallible function returns a `DbspecStatus`; `dbspec_last_error()` has the message for this thread.
-- `DbspecSpecs` and `DbspecProfile` handles are immutable and may be shared between threads.
+- `DbspecSpecs`, `DbspecProfile` and the token / unit lists are immutable and may be shared between threads.
+- Offsets into SQL input are byte offsets into its UTF-8.
 
 ## Development
 
@@ -96,6 +128,7 @@ scripts/c-smoke.sh                   # compile and run tests/c/smoke.c against t
 DBSPEC_UPDATE_HEADER=1 cargo test --test header   # regenerate include/dbspec.h after changing src/ffi.rs
 scripts/update-detection-fixtures.py ../database-specs   # detection cases from real servers (after dbspecs test)
 scripts/update-profile-fixtures.py ../database-specs     # capability / keyword answers of dbspecs show
+scripts/update-lexer-fixtures.py ../database-specs       # tokens / statements of dbspecs show tokens / split
 cargo build --release --target x86_64-pc-windows-gnu   # Win64 (needs MinGW-w64)
 ```
 
