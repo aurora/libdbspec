@@ -1,0 +1,945 @@
+{
+ "source": "database-specs 8ffecaf dist/verification (dbspecs test)",
+ "cases": [
+  {
+   "target": "manticore-25.0",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "25.0.0 ce3c27828@26032712 (columnar 13.0.0 e60b083@26032708) (secondary 13.0.0 e60b083@26032708) (knn 13.0.0 e60b083@26032708) (embeddings 1.1.1 e60b083@26032708)"
+    },
+    {
+     "query": null,
+     "text": "25.0.0 ce3c27828@26032712 (columnar 13.0.0 e60b083@26032708) (secondary 13.0.0 e60b083@26032708) (knn 13.0.0 e60b083@26032708) (embeddings 1.1.1 e60b083@26032708)"
+    }
+   ],
+   "engine": "manticore",
+   "version": "25.0.0"
+  },
+  {
+   "target": "manticore-27.1",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "27.1.5 5a1cf9399@26061911 (columnar 13.6.1 94c1040@26061507) (secondary 13.6.1 94c1040@26061507) (knn 13.6.1 94c1040@26061507) (embeddings 1.1.1 94c1040@26061507)"
+    },
+    {
+     "query": null,
+     "text": "27.1.5 5a1cf9399@26061911 (columnar 13.6.1 94c1040@26061507) (secondary 13.6.1 94c1040@26061507) (knn 13.6.1 94c1040@26061507) (embeddings 1.1.1 94c1040@26061507)"
+    }
+   ],
+   "engine": "manticore",
+   "version": "27.1.5"
+  },
+  {
+   "target": "manticore-28.4",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "28.4.4 f63d06ecb@26071006 (columnar 13.8.1 dd160f1@26070613) (secondary 13.8.1 dd160f1@26070613) (knn 13.8.1 dd160f1@26070613) (embeddings 1.1.1 dd160f1@26070613)"
+    },
+    {
+     "query": null,
+     "text": "28.4.4 f63d06ecb@26071006 (columnar 13.8.1 dd160f1@26070613) (secondary 13.8.1 dd160f1@26070613) (knn 13.8.1 dd160f1@26070613) (embeddings 1.1.1 dd160f1@26070613)"
+    }
+   ],
+   "engine": "manticore",
+   "version": "28.4.4"
+  },
+  {
+   "target": "manticore-28.6",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "28.6.6 e5feb9932@26073104 (columnar 13.8.3 7925d71@26072122) (secondary 13.8.3 7925d71@26072122) (knn 13.8.3 7925d71@26072122) (embeddings 1.1.1 7925d71@26072122)"
+    },
+    {
+     "query": null,
+     "text": "28.6.6 e5feb9932@26073104 (columnar 13.8.3 7925d71@26072122) (secondary 13.8.3 7925d71@26072122) (knn 13.8.3 7925d71@26072122) (embeddings 1.1.1 7925d71@26072122)"
+    }
+   ],
+   "engine": "manticore",
+   "version": "28.6.6"
+  },
+  {
+   "target": "manticore-29.9",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "29.9.0 58e88d5ab@26091108 (columnar 14.2.1 cb282a2@26090615) (secondary 14.2.1 cb282a2@26090615) (knn 14.2.1 cb282a2@26090615) (embeddings 1.1.1 cb282a2@26090615)"
+    },
+    {
+     "query": null,
+     "text": "29.9.0 58e88d5ab@26091108 (columnar 14.2.1 cb282a2@26090615) (secondary 14.2.1 cb282a2@26090615) (knn 14.2.1 cb282a2@26090615) (embeddings 1.1.1 cb282a2@26090615)"
+    }
+   ],
+   "engine": "manticore",
+   "version": "29.9.0"
+  },
+  {
+   "target": "manticore",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "32.1.3 9d4cd4df2@26112010 (columnar 14.5.8 12f86b4@26111616) (secondary 14.5.8 12f86b4@26111616) (knn 14.5.8 12f86b4@26111616) (embeddings 1.1.1 12f86b4@26111616)"
+    },
+    {
+     "query": null,
+     "text": "32.1.3 9d4cd4df2@26112010 (columnar 14.5.8 12f86b4@26111616) (secondary 14.5.8 12f86b4@26111616) (knn 14.5.8 12f86b4@26111616) (embeddings 1.1.1 12f86b4@26111616)"
+    }
+   ],
+   "engine": "manticore",
+   "version": "32.1.3"
+  },
+  {
+   "target": "mariadb-10.11",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "10.11.19-MariaDB-ubu2204"
+    },
+    {
+     "query": null,
+     "text": "5.5.5-10.11.19-MariaDB-ubu2204"
+    }
+   ],
+   "engine": "mariadb",
+   "version": "10.11.19"
+  },
+  {
+   "target": "mariadb-10.3",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "10.3.39-MariaDB-1:10.3.39+maria~ubu2004"
+    },
+    {
+     "query": null,
+     "text": "5.5.5-10.3.39-MariaDB-1:10.3.39+maria~ubu2004"
+    }
+   ],
+   "engine": "mariadb",
+   "version": "10.3.39"
+  },
+  {
+   "target": "mariadb-10.4",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "10.4.34-MariaDB-1:10.4.34+maria~ubu2004"
+    },
+    {
+     "query": null,
+     "text": "5.5.5-10.4.34-MariaDB-1:10.4.34+maria~ubu2004"
+    }
+   ],
+   "engine": "mariadb",
+   "version": "10.4.34"
+  },
+  {
+   "target": "mariadb-10.5",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "10.5.29-MariaDB-ubu2004"
+    },
+    {
+     "query": null,
+     "text": "5.5.5-10.5.29-MariaDB-ubu2004"
+    }
+   ],
+   "engine": "mariadb",
+   "version": "10.5.29"
+  },
+  {
+   "target": "mariadb-10.6",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "10.6.28-MariaDB-ubu2204"
+    },
+    {
+     "query": null,
+     "text": "5.5.5-10.6.28-MariaDB-ubu2204"
+    }
+   ],
+   "engine": "mariadb",
+   "version": "10.6.28"
+  },
+  {
+   "target": "mariadb-10.7",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "10.7.8-MariaDB-1:10.7.8+maria~ubu2004"
+    },
+    {
+     "query": null,
+     "text": "5.5.5-10.7.8-MariaDB-1:10.7.8+maria~ubu2004"
+    }
+   ],
+   "engine": "mariadb",
+   "version": "10.7.8"
+  },
+  {
+   "target": "mariadb-11.4",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "11.4.13-MariaDB-ubu2404"
+    },
+    {
+     "query": null,
+     "text": "11.4.13-MariaDB-ubu2404"
+    }
+   ],
+   "engine": "mariadb",
+   "version": "11.4.13"
+  },
+  {
+   "target": "mariadb-11.5",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "11.5.2-MariaDB-ubu2404"
+    },
+    {
+     "query": null,
+     "text": "11.5.2-MariaDB-ubu2404"
+    }
+   ],
+   "engine": "mariadb",
+   "version": "11.5.2"
+  },
+  {
+   "target": "mariadb-11.6",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "11.6.2-MariaDB-ubu2404"
+    },
+    {
+     "query": null,
+     "text": "11.6.2-MariaDB-ubu2404"
+    }
+   ],
+   "engine": "mariadb",
+   "version": "11.6.2"
+  },
+  {
+   "target": "mariadb-11.7",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "11.7.2-MariaDB-ubu2404"
+    },
+    {
+     "query": null,
+     "text": "11.7.2-MariaDB-ubu2404"
+    }
+   ],
+   "engine": "mariadb",
+   "version": "11.7.2"
+  },
+  {
+   "target": "mariadb-11.8",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "11.8.9-MariaDB-ubu2404"
+    },
+    {
+     "query": null,
+     "text": "11.8.9-MariaDB-ubu2404"
+    }
+   ],
+   "engine": "mariadb",
+   "version": "11.8.9"
+  },
+  {
+   "target": "mariadb-12.2",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "12.2.2-MariaDB-ubu2404"
+    },
+    {
+     "query": null,
+     "text": "12.2.2-MariaDB-ubu2404"
+    }
+   ],
+   "engine": "mariadb",
+   "version": "12.2.2"
+  },
+  {
+   "target": "mariadb-12",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "12.3.3-MariaDB-ubu2404"
+    },
+    {
+     "query": null,
+     "text": "12.3.3-MariaDB-ubu2404"
+    }
+   ],
+   "engine": "mariadb",
+   "version": "12.3.3"
+  },
+  {
+   "target": "mysql-5.6",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "5.6.51"
+    },
+    {
+     "query": null,
+     "text": "5.6.51"
+    }
+   ],
+   "engine": "mysql",
+   "version": "5.6.51"
+  },
+  {
+   "target": "mysql-5.7",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "5.7.44"
+    },
+    {
+     "query": null,
+     "text": "5.7.44"
+    }
+   ],
+   "engine": "mysql",
+   "version": "5.7.44"
+  },
+  {
+   "target": "mysql-8.0.12",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.0.12"
+    },
+    {
+     "query": null,
+     "text": "8.0.12"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.0.12"
+  },
+  {
+   "target": "mysql-8.0.13",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.0.13"
+    },
+    {
+     "query": null,
+     "text": "8.0.13"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.0.13"
+  },
+  {
+   "target": "mysql-8.0.14",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.0.14"
+    },
+    {
+     "query": null,
+     "text": "8.0.14"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.0.14"
+  },
+  {
+   "target": "mysql-8.0.15",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.0.15"
+    },
+    {
+     "query": null,
+     "text": "8.0.15"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.0.15"
+  },
+  {
+   "target": "mysql-8.0.16",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.0.16"
+    },
+    {
+     "query": null,
+     "text": "8.0.16"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.0.16"
+  },
+  {
+   "target": "mysql-8.0.17",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.0.17"
+    },
+    {
+     "query": null,
+     "text": "8.0.17"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.0.17"
+  },
+  {
+   "target": "mysql-8.0.18",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.0.18"
+    },
+    {
+     "query": null,
+     "text": "8.0.18"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.0.18"
+  },
+  {
+   "target": "mysql-8.0.19",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.0.19"
+    },
+    {
+     "query": null,
+     "text": "8.0.19"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.0.19"
+  },
+  {
+   "target": "mysql-8.0.22",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.0.22"
+    },
+    {
+     "query": null,
+     "text": "8.0.22"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.0.22"
+  },
+  {
+   "target": "mysql-8.0.30",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.0.30"
+    },
+    {
+     "query": null,
+     "text": "8.0.30"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.0.30"
+  },
+  {
+   "target": "mysql-8.0.31",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.0.31"
+    },
+    {
+     "query": null,
+     "text": "8.0.31"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.0.31"
+  },
+  {
+   "target": "mysql-8.0.34",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.0.34"
+    },
+    {
+     "query": null,
+     "text": "8.0.34"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.0.34"
+  },
+  {
+   "target": "mysql-8.0",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.0.46"
+    },
+    {
+     "query": null,
+     "text": "8.0.46"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.0.46"
+  },
+  {
+   "target": "mysql-8.2",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.2.0"
+    },
+    {
+     "query": null,
+     "text": "8.2.0"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.2.0"
+  },
+  {
+   "target": "mysql-8.3",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.3.0"
+    },
+    {
+     "query": null,
+     "text": "8.3.0"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.3.0"
+  },
+  {
+   "target": "mysql-8.4",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "8.4.13"
+    },
+    {
+     "query": null,
+     "text": "8.4.13"
+    }
+   ],
+   "engine": "mysql",
+   "version": "8.4.13"
+  },
+  {
+   "target": "mysql-9.0",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "9.0.1"
+    },
+    {
+     "query": null,
+     "text": "9.0.1"
+    }
+   ],
+   "engine": "mysql",
+   "version": "9.0.1"
+  },
+  {
+   "target": "mysql-9.1",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "9.1.0"
+    },
+    {
+     "query": null,
+     "text": "9.1.0"
+    }
+   ],
+   "engine": "mysql",
+   "version": "9.1.0"
+  },
+  {
+   "target": "mysql-9.3",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "9.3.0"
+    },
+    {
+     "query": null,
+     "text": "9.3.0"
+    }
+   ],
+   "engine": "mysql",
+   "version": "9.3.0"
+  },
+  {
+   "target": "mysql-9.4",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "9.4.0"
+    },
+    {
+     "query": null,
+     "text": "9.4.0"
+    }
+   ],
+   "engine": "mysql",
+   "version": "9.4.0"
+  },
+  {
+   "target": "mysql-9.5",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "9.5.0"
+    },
+    {
+     "query": null,
+     "text": "9.5.0"
+    }
+   ],
+   "engine": "mysql",
+   "version": "9.5.0"
+  },
+  {
+   "target": "mysql-9.6",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "9.6.0"
+    },
+    {
+     "query": null,
+     "text": "9.6.0"
+    }
+   ],
+   "engine": "mysql",
+   "version": "9.6.0"
+  },
+  {
+   "target": "mysql-9",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "9.7.4"
+    },
+    {
+     "query": null,
+     "text": "9.7.4"
+    }
+   ],
+   "engine": "mysql",
+   "version": "9.7.4"
+  },
+  {
+   "target": "postgresql-11",
+   "protocol": "postgresql",
+   "texts": [
+    {
+     "query": "SHOW server_version",
+     "text": "11.16 (Debian 11.16-1.pgdg90+1)"
+    }
+   ],
+   "engine": "postgresql",
+   "version": "11.16.0"
+  },
+  {
+   "target": "postgresql-12",
+   "protocol": "postgresql",
+   "texts": [
+    {
+     "query": "SHOW server_version",
+     "text": "12.22 (Debian 12.22-1.pgdg120+1)"
+    }
+   ],
+   "engine": "postgresql",
+   "version": "12.22.0"
+  },
+  {
+   "target": "postgresql-13",
+   "protocol": "postgresql",
+   "texts": [
+    {
+     "query": "SHOW server_version",
+     "text": "13.23 (Debian 13.23-1.pgdg13+1)"
+    }
+   ],
+   "engine": "postgresql",
+   "version": "13.23.0"
+  },
+  {
+   "target": "postgresql-14",
+   "protocol": "postgresql",
+   "texts": [
+    {
+     "query": "SHOW server_version",
+     "text": "14.25 (Debian 14.25-1.pgdg13+1)"
+    }
+   ],
+   "engine": "postgresql",
+   "version": "14.25.0"
+  },
+  {
+   "target": "postgresql-15",
+   "protocol": "postgresql",
+   "texts": [
+    {
+     "query": "SHOW server_version",
+     "text": "15.20 (Debian 15.20-1.pgdg13+1)"
+    }
+   ],
+   "engine": "postgresql",
+   "version": "15.20.0"
+  },
+  {
+   "target": "postgresql-16",
+   "protocol": "postgresql",
+   "texts": [
+    {
+     "query": "SHOW server_version",
+     "text": "16.16 (Debian 16.16-1.pgdg13+1)"
+    }
+   ],
+   "engine": "postgresql",
+   "version": "16.16.0"
+  },
+  {
+   "target": "postgresql-17",
+   "protocol": "postgresql",
+   "texts": [
+    {
+     "query": "SHOW server_version",
+     "text": "17.12 (Debian 17.12-1.pgdg13+1)"
+    }
+   ],
+   "engine": "postgresql",
+   "version": "17.12.0"
+  },
+  {
+   "target": "postgresql-18",
+   "protocol": "postgresql",
+   "texts": [
+    {
+     "query": "SHOW server_version",
+     "text": "18.7 (Debian 18.7-1.pgdg13+5)"
+    }
+   ],
+   "engine": "postgresql",
+   "version": "18.7.0"
+  },
+  {
+   "target": "sphinx-2.2",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": null
+    },
+    {
+     "query": null,
+     "text": "2.2.11-id64-release (95ae9a6)"
+    }
+   ],
+   "engine": "sphinx",
+   "version": "2.2.11"
+  },
+  {
+   "target": "sphinx-3",
+   "protocol": "mysql",
+   "texts": [
+    {
+     "query": "SELECT VERSION()",
+     "text": "3.9.1 (commit 141d2ea31)"
+    },
+    {
+     "query": null,
+     "text": "3.9.1 (commit 141d2ea31)"
+    }
+   ],
+   "engine": "sphinx",
+   "version": "3.9.1"
+  },
+  {
+   "target": "sqlite-3.27",
+   "protocol": "sqlite",
+   "texts": [
+    {
+     "query": "SELECT sqlite_version()",
+     "text": "3.27.2"
+    }
+   ],
+   "engine": "sqlite",
+   "version": "3.27.2"
+  },
+  {
+   "target": "sqlite-3.34",
+   "protocol": "sqlite",
+   "texts": [
+    {
+     "query": "SELECT sqlite_version()",
+     "text": "3.34.1"
+    }
+   ],
+   "engine": "sqlite",
+   "version": "3.34.1"
+  },
+  {
+   "target": "sqlite-3.40",
+   "protocol": "sqlite",
+   "texts": [
+    {
+     "query": "SELECT sqlite_version()",
+     "text": "3.40.1"
+    }
+   ],
+   "engine": "sqlite",
+   "version": "3.40.1"
+  },
+  {
+   "target": "sqlite-3.46",
+   "protocol": "sqlite",
+   "texts": [
+    {
+     "query": "SELECT sqlite_version()",
+     "text": "3.46.1"
+    }
+   ],
+   "engine": "sqlite",
+   "version": "3.46.1"
+  },
+  {
+   "target": "sqlite-local",
+   "protocol": "sqlite",
+   "texts": [
+    {
+     "query": "SELECT sqlite_version()",
+     "text": "3.53.1"
+    }
+   ],
+   "engine": "sqlite",
+   "version": "3.53.1"
+  },
+  {
+   "target": "sqlserver-2017",
+   "protocol": "tds",
+   "texts": [
+    {
+     "query": "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128))",
+     "text": "14.0.3570.2"
+    }
+   ],
+   "engine": "sqlserver",
+   "version": "14.0.3570"
+  },
+  {
+   "target": "sqlserver-2019",
+   "protocol": "tds",
+   "texts": [
+    {
+     "query": "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128))",
+     "text": "15.0.4510.2"
+    }
+   ],
+   "engine": "sqlserver",
+   "version": "15.0.4510"
+  },
+  {
+   "target": "sqlserver-2022",
+   "protocol": "tds",
+   "texts": [
+    {
+     "query": "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128))",
+     "text": "16.0.4325.4"
+    }
+   ],
+   "engine": "sqlserver",
+   "version": "16.0.4325"
+  },
+  {
+   "target": "sqlserver-2025",
+   "protocol": "tds",
+   "texts": [
+    {
+     "query": "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128))",
+     "text": "17.0.5065.9"
+    }
+   ],
+   "engine": "sqlserver",
+   "version": "17.0.5065"
+  }
+ ]
+}

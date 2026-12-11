@@ -2,25 +2,10 @@
 //!
 //! Build it first with `scripts/build-bundle.sh`, or point `DBSPEC_BUNDLE` at a `db-specs.json`.
 
-use std::path::{Path, PathBuf};
+mod common;
 
+use common::{bundle_path, root};
 use dbspec::{SUPPORTED_FORMAT_VERSIONS, Specs};
-
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
-
-fn bundle_path() -> PathBuf {
-    let path = std::env::var_os("DBSPEC_BUNDLE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root().join("vendor/database-specs/dist/db-specs.json"));
-    assert!(
-        path.is_file(),
-        "bundle {} not found: run scripts/build-bundle.sh or set DBSPEC_BUNDLE",
-        path.display()
-    );
-    path
-}
 
 #[test]
 fn loads_the_bundle() {

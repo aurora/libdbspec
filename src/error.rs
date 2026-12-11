@@ -18,6 +18,8 @@ pub enum DbspecStatus {
     Parse = 3,
     /// The bundle's `format_version` is not one this library understands.
     UnsupportedFormat = 4,
+    /// An id (engine, protocol, ...) does not exist in the bundle.
+    NotFound = 5,
     /// A bug in the library: a Rust panic was caught at the boundary.
     Internal = 99,
 }
@@ -29,6 +31,7 @@ pub enum Error {
     Io(std::io::Error),
     Parse(String),
     UnsupportedFormat { found: Option<u64> },
+    NotFound(String),
     Internal(String),
 }
 
@@ -39,6 +42,7 @@ impl Error {
             Error::Io(_) => DbspecStatus::Io,
             Error::Parse(_) => DbspecStatus::Parse,
             Error::UnsupportedFormat { .. } => DbspecStatus::UnsupportedFormat,
+            Error::NotFound(_) => DbspecStatus::NotFound,
             Error::Internal(_) => DbspecStatus::Internal,
         }
     }
@@ -58,6 +62,7 @@ impl fmt::Display for Error {
             Error::UnsupportedFormat { found: None } => {
                 write!(f, "bundle has no numeric format_version")
             }
+            Error::NotFound(what) => write!(f, "{what} is not in the bundle"),
             Error::Internal(msg) => write!(f, "internal error: {msg}"),
         }
     }

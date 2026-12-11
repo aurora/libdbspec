@@ -8,20 +8,59 @@
 //! - No panic crosses the boundary: it is caught and reported as `DBSPEC_STATUS_INTERNAL`.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use crate::detect::DetectionQuery;
 use crate::error::{DbspecStatus, Error, Result};
 use crate::specs::Specs;
 
 /// Major version of the C ABI. Changes only when the ABI breaks; `0` while the ABI is not stable yet.
 pub const DBSPEC_ABI_VERSION_MAJOR: u32 = 0;
 /// Minor version of the C ABI. Grows when functions are added within one major version.
-pub const DBSPEC_ABI_VERSION_MINOR: u32 = 1;
+pub const DBSPEC_ABI_VERSION_MINOR: u32 = 2;
 
 /// A loaded bundle. Immutable; one handle may be used from several threads at the same time.
 pub struct DbspecSpecs {
     inner: Specs,
+    /// NUL-terminated copies of the strings the library lends out (engine ids, detection queries); they
+    /// live as long as the handle.
+    c_strings: HashMap<String, CString>,
+}
+
+impl DbspecSpecs {
+    fn new(inner: Specs) -> Result<Self> {
+        let mut c_strings = HashMap::new();
+        let engines = inner.engines.iter();
+        let strings =
+            engines.flat_map(|(id, e)| std::iter::once(id).chain(e.version_query.as_ref()));
+        for s in strings {
+            let c = CString::new(s.as_str())
+                .map_err(|_| Error::Parse(format!("string contains NUL: {s:?}")))?;
+            c_strings.insert(s.clone(), c);
+        }
+        Ok(DbspecSpecs { inner, c_strings })
+    }
+
+    /// The handle-owned C string for a string of the bundle.
+    fn lend(&self, s: &str) -> Result<*const c_char> {
+        self.c_strings
+            .get(s)
+            .map(|c| c.as_ptr())
+            .ok_or_else(|| Error::Internal(format!("no C string for {s:?}")))
+    }
+}
+
+/// A detected server (`dbspec_detect`).
+#[repr(C)]
+pub struct DbspecDetected {
+    /// Engine id (`mysql`, `mariadb`, ...), or NULL if no engine of the protocol matched. Owned by the
+    /// `DbspecSpecs` handle: valid until it is freed; do not free it.
+    pub engine: *const c_char,
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
 }
 
 thread_local! {
@@ -80,11 +119,16 @@ unsafe fn out_arg<'a, T>(ptr: *mut T, name: &str) -> Result<&'a mut T> {
 
 /// # Safety
 /// `ptr` must be NULL or a handle from `dbspec_specs_load_*` that has not been freed.
-unsafe fn specs_arg<'a>(ptr: *const DbspecSpecs) -> Result<&'a Specs> {
+unsafe fn handle_arg<'a>(ptr: *const DbspecSpecs) -> Result<&'a DbspecSpecs> {
     // SAFETY: a live handle per the caller's contract when non-NULL.
-    unsafe { ptr.as_ref() }
-        .map(|handle| &handle.inner)
-        .ok_or_else(|| Error::InvalidArgument("specs is NULL".to_owned()))
+    unsafe { ptr.as_ref() }.ok_or_else(|| Error::InvalidArgument("specs is NULL".to_owned()))
+}
+
+/// # Safety
+/// As `handle_arg`.
+unsafe fn specs_arg<'a>(ptr: *const DbspecSpecs) -> Result<&'a Specs> {
+    // SAFETY: forwarded caller contract.
+    unsafe { handle_arg(ptr) }.map(|handle| &handle.inner)
 }
 
 fn into_c_string(value: String) -> Result<*mut c_char> {
@@ -151,7 +195,7 @@ pub unsafe extern "C" fn dbspec_specs_load_file(
         // SAFETY: forwarded caller contract.
         let path = unsafe { str_arg(path, "path") }?;
         let specs = Specs::from_path(path)?;
-        *out = Box::into_raw(Box::new(DbspecSpecs { inner: specs }));
+        *out = Box::into_raw(Box::new(DbspecSpecs::new(specs)?));
         Ok(())
     })
 }
@@ -182,7 +226,7 @@ pub unsafe extern "C" fn dbspec_specs_load_bytes(
             unsafe { std::slice::from_raw_parts(data, len) }
         };
         let specs = Specs::from_bytes(bytes)?;
-        *out = Box::into_raw(Box::new(DbspecSpecs { inner: specs }));
+        *out = Box::into_raw(Box::new(DbspecSpecs::new(specs)?));
         Ok(())
     })
 }
@@ -240,6 +284,134 @@ pub unsafe extern "C" fn dbspec_specs_engine_ids_json(
         let json = serde_json::to_string(&specs.engine_ids())
             .map_err(|e| Error::Internal(e.to_string()))?;
         *out = into_c_string(json)?;
+        Ok(())
+    })
+}
+
+/// The number of queries detection on `protocol` needs (`dbspec_detection_query`), written to `*out`.
+///
+/// Fails with `DBSPEC_STATUS_NOT_FOUND` for an unknown protocol id (`mysql`, `postgresql`, `tds`, ...).
+///
+/// # Safety
+/// `specs` must be NULL or a live handle; `protocol` NULL or a NUL-terminated string; `out` NULL or valid
+/// for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_detection_query_count(
+    specs: *const DbspecSpecs,
+    protocol: *const c_char,
+    out: *mut usize,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        // SAFETY: forwarded caller contract.
+        let specs = unsafe { specs_arg(specs) }?;
+        // SAFETY: forwarded caller contract.
+        let protocol = unsafe { str_arg(protocol, "protocol") }?;
+        *out = specs.detection_queries(protocol)?.len();
+        Ok(())
+    })
+}
+
+/// Query number `index` (from 0) that detection on `protocol` needs, written to `*out`.
+///
+/// `*out` is the SQL to run (answer: the first column of the first row as text), or NULL for the handshake
+/// (answer: the version text the server sent when the connection was opened, e.g. `mysql_get_server_info`).
+/// The string is owned by the `DbspecSpecs` handle: valid until it is freed; do not free it.
+///
+/// # Safety
+/// `specs` must be NULL or a live handle; `protocol` NULL or a NUL-terminated string; `out` NULL or valid
+/// for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_detection_query(
+    specs: *const DbspecSpecs,
+    protocol: *const c_char,
+    index: usize,
+    out: *mut *const c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null();
+        // SAFETY: forwarded caller contract.
+        let handle = unsafe { handle_arg(specs) }?;
+        // SAFETY: forwarded caller contract.
+        let protocol = unsafe { str_arg(protocol, "protocol") }?;
+        let queries = handle.inner.detection_queries(protocol)?;
+        let query = queries.get(index).ok_or_else(|| {
+            Error::InvalidArgument(format!("index {index} >= query count {}", queries.len()))
+        })?;
+        if let Some(sql) = query.sql() {
+            *out = handle.lend(sql)?;
+        }
+        Ok(())
+    })
+}
+
+/// Detects engine and version on `protocol` from the answers to its queries.
+///
+/// `answers[i]` is the answer to query `i` of `dbspec_detection_query`, or NULL if that query failed;
+/// `count` must equal `dbspec_detection_query_count`. Answers that are not valid UTF-8 are read lossily.
+/// On success `*out` holds the engine and version; `out->engine` is NULL if no engine matched.
+///
+/// # Safety
+/// `specs` must be NULL or a live handle; `protocol` NULL or a NUL-terminated string; `answers` valid for
+/// reads of `count` pointers, each NULL or a NUL-terminated string (`answers` may be NULL if `count` is 0);
+/// `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_detect(
+    specs: *const DbspecSpecs,
+    protocol: *const c_char,
+    answers: *const *const c_char,
+    count: usize,
+    out: *mut DbspecDetected,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = DbspecDetected {
+            engine: std::ptr::null(),
+            major: 0,
+            minor: 0,
+            patch: 0,
+        };
+        // SAFETY: forwarded caller contract.
+        let handle = unsafe { handle_arg(specs) }?;
+        // SAFETY: forwarded caller contract.
+        let protocol = unsafe { str_arg(protocol, "protocol") }?;
+        let queries = handle.inner.detection_queries(protocol)?;
+        if count != queries.len() {
+            return Err(Error::InvalidArgument(format!(
+                "count is {count}, protocol {protocol:?} has {} detection queries",
+                queries.len()
+            )));
+        }
+        let answers: &[*const c_char] = if count == 0 {
+            &[]
+        } else if answers.is_null() {
+            return Err(Error::InvalidArgument("answers is NULL".to_owned()));
+        } else {
+            // SAFETY: valid for `count` pointers per the caller's contract.
+            unsafe { std::slice::from_raw_parts(answers, count) }
+        };
+        let answer_of = |query: DetectionQuery<'_>| -> Option<String> {
+            let index = queries.iter().position(|q| *q == query)?;
+            let ptr = answers[index];
+            // SAFETY: NULL or NUL-terminated per the caller's contract.
+            (!ptr.is_null()).then(|| {
+                unsafe { CStr::from_ptr(ptr) }
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        };
+        if let Some(found) = handle.inner.detect(protocol, answer_of)? {
+            *out = DbspecDetected {
+                engine: handle.lend(found.engine)?,
+                major: found.version.major,
+                minor: found.version.minor,
+                patch: found.version.patch,
+            };
+        }
         Ok(())
     })
 }
@@ -347,6 +519,86 @@ mod tests {
         let status = guard(|| panic!("boom"));
         assert_eq!(status, DbspecStatus::Internal);
         assert_eq!(last_error().unwrap(), "internal error: boom");
+    }
+
+    #[test]
+    fn detection_in_two_steps() {
+        let (status, handle) = load(
+            r#"{"format_version": 2,
+                "engines": {
+                    "a": {"protocols": [{"id": "p"}], "identification": {
+                        "version_query": "SELECT v()", "version_pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)-A"}},
+                    "b": {"protocols": [{"id": "p"}], "identification": {
+                        "version_pattern": "^([0-9]+)\\.([0-9]+)(?:\\.([0-9]+))?"}}},
+                "protocols": {"p": {"detection_order": ["a", "b"]}}}"#,
+        );
+        assert_eq!(status, DbspecStatus::Ok, "{:?}", last_error());
+        let protocol = CString::new("p").unwrap();
+
+        let mut count = 0usize;
+        assert_eq!(
+            unsafe { dbspec_detection_query_count(handle, protocol.as_ptr(), &mut count) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(count, 2);
+        let mut query: *const c_char = ptr::null();
+        assert_eq!(
+            unsafe { dbspec_detection_query(handle, protocol.as_ptr(), 0, &mut query) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(
+            unsafe { CStr::from_ptr(query) }.to_str().unwrap(),
+            "SELECT v()"
+        );
+        assert_eq!(
+            unsafe { dbspec_detection_query(handle, protocol.as_ptr(), 1, &mut query) },
+            DbspecStatus::Ok
+        );
+        assert!(query.is_null(), "handshake");
+        assert_eq!(
+            unsafe { dbspec_detection_query(handle, protocol.as_ptr(), 2, &mut query) },
+            DbspecStatus::InvalidArgument
+        );
+
+        // The query failed; the handshake decides.
+        let handshake = CString::new("7.1 build").unwrap();
+        let answers = [ptr::null(), handshake.as_ptr()];
+        let mut found = DbspecDetected {
+            engine: ptr::null(),
+            major: 9,
+            minor: 9,
+            patch: 9,
+        };
+        assert_eq!(
+            unsafe { dbspec_detect(handle, protocol.as_ptr(), answers.as_ptr(), 2, &mut found) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(
+            unsafe { CStr::from_ptr(found.engine) }.to_str().unwrap(),
+            "b"
+        );
+        assert_eq!((found.major, found.minor, found.patch), (7, 1, 0));
+
+        // Nothing matches: Ok with a NULL engine.
+        let answers = [ptr::null(), ptr::null()];
+        assert_eq!(
+            unsafe { dbspec_detect(handle, protocol.as_ptr(), answers.as_ptr(), 2, &mut found) },
+            DbspecStatus::Ok
+        );
+        assert!(found.engine.is_null());
+
+        // Wrong count and unknown protocol.
+        assert_eq!(
+            unsafe { dbspec_detect(handle, protocol.as_ptr(), answers.as_ptr(), 1, &mut found) },
+            DbspecStatus::InvalidArgument
+        );
+        let unknown = CString::new("nope").unwrap();
+        assert_eq!(
+            unsafe { dbspec_detection_query_count(handle, unknown.as_ptr(), &mut count) },
+            DbspecStatus::NotFound
+        );
+        assert!(last_error().unwrap().contains("\"nope\""));
+        unsafe { dbspec_specs_free(handle) };
     }
 
     #[test]

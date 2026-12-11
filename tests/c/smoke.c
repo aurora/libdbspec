@@ -46,6 +46,27 @@ int main(int argc, char **argv) {
     CHECK(ids != NULL && ids[0] == '[');
     printf("engines %s\n", ids ? ids : "(null)");
     dbspec_string_free(ids);
+
+    /* Detection in two steps: the library names the queries, the caller answers them. Here a MariaDB
+     * server on the MySQL protocol: VERSION() and the handshake text (with the 5.5.5- prefix). */
+    size_t count = 0;
+    CHECK(dbspec_detection_query_count(specs, "mysql", &count) == DBSPEC_STATUS_OK);
+    const char *answers[8] = {0};
+    CHECK(count > 0 && count <= 8);
+    for (size_t i = 0; i < count && i < 8; i++) {
+        const char *query = NULL;
+        CHECK(dbspec_detection_query(specs, "mysql", i, &query) == DBSPEC_STATUS_OK);
+        printf("query %zu: %s\n", i, query ? query : "(handshake)");
+        answers[i] = query ? "11.4.5-MariaDB-ubu2404" : "5.5.5-11.4.5-MariaDB-ubu2404";
+    }
+    DbspecDetected found;
+    CHECK(dbspec_detect(specs, "mysql", answers, count, &found) == DBSPEC_STATUS_OK);
+    CHECK(found.engine != NULL && strcmp(found.engine, "mariadb") == 0);
+    CHECK(found.major == 11 && found.minor == 4 && found.patch == 5);
+    if (found.engine)
+        printf("detected %s %u.%u.%u\n", found.engine, found.major, found.minor, found.patch);
+    CHECK(dbspec_detection_query_count(specs, "no-such-protocol", &count) == DBSPEC_STATUS_NOT_FOUND);
+
     dbspec_specs_free(specs);
 
     /* Errors: status code, message per thread, NULL handle. */

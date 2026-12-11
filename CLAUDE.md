@@ -11,6 +11,7 @@ cargo test                                       # unit + bundle tests + header 
 cargo fmt && cargo clippy --all-targets -- -D warnings
 scripts/c-smoke.sh                               # C caller against the cdylib
 DBSPEC_UPDATE_HEADER=1 cargo test --test header  # regenerate include/dbspec.h
+scripts/update-detection-fixtures.py ../database-specs  # tests/fixtures/detection.json from dbspecs test results
 ```
 
 ## Rules
@@ -27,4 +28,7 @@ DBSPEC_UPDATE_HEADER=1 cargo test --test header  # regenerate include/dbspec.h
   (catches panics, sets `dbspec_last_error`); out-pointers are set to NULL on failure; returned strings are
   freed with `dbspec_string_free`. Status values and existing signatures never change; new functions bump
   `DBSPEC_ABI_VERSION_MINOR`. Regenerate and commit `include/dbspec.h` with every ABI change.
+- **Conformance data comes from real servers.** `tests/fixtures/` is generated from database-specs'
+  `dist/verification` (what servers answered in `dbspecs test`), never written by hand. A new engine or
+  target there means: run `dbspecs test` there, regenerate the fixtures here.
 - Capabilities are four-valued (supported / partial / unsupported / unknown), never a boolean.

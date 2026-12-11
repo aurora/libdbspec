@@ -4,9 +4,11 @@
 //!
 //! The Rust API is this crate; the C ABI is [`ffi`] with the header `include/dbspec.h`.
 
+mod detect;
 pub mod error;
 pub mod ffi;
 mod specs;
 
+pub use detect::{Detected, DetectionQuery, Version};
 pub use error::{DbspecStatus, Error, Result};
 pub use specs::{SUPPORTED_FORMAT_VERSIONS, Specs};

@@ -14,7 +14,7 @@
 #define DBSPEC_ABI_VERSION_MAJOR 0
 
 // Minor version of the C ABI. Grows when functions are added within one major version.
-#define DBSPEC_ABI_VERSION_MINOR 1
+#define DBSPEC_ABI_VERSION_MINOR 2
 
 // Status code returned by every fallible C function. `0` is success.
 //
@@ -34,6 +34,8 @@ enum DbspecStatus
   DBSPEC_STATUS_PARSE = 3,
   // The bundle's `format_version` is not one this library understands.
   DBSPEC_STATUS_UNSUPPORTED_FORMAT = 4,
+  // An id (engine, protocol, ...) does not exist in the bundle.
+  DBSPEC_STATUS_NOT_FOUND = 5,
   // A bug in the library: a Rust panic was caught at the boundary.
   DBSPEC_STATUS_INTERNAL = 99,
 };
@@ -47,6 +49,16 @@ typedef int32_t DbspecStatus;
 
 // A loaded bundle. Immutable; one handle may be used from several threads at the same time.
 typedef struct DbspecSpecs DbspecSpecs;
+
+// A detected server (`dbspec_detect`).
+typedef struct DbspecDetected {
+  // Engine id (`mysql`, `mariadb`, ...), or NULL if no engine of the protocol matched. Owned by the
+  // `DbspecSpecs` handle: valid until it is freed; do not free it.
+  const char *engine;
+  uint32_t major;
+  uint32_t minor;
+  uint32_t patch;
+} DbspecDetected;
 
 #ifdef __cplusplus
 extern "C" {
@@ -114,6 +126,47 @@ DbspecStatus dbspec_specs_format_version(const struct DbspecSpecs *specs, uint32
 // `specs` must be NULL or a live handle; `out` must be NULL or valid for writes.
 DbspecStatus dbspec_specs_engine_ids_json(const struct DbspecSpecs *specs,
                                           char **out);
+
+// The number of queries detection on `protocol` needs (`dbspec_detection_query`), written to `*out`.
+//
+// Fails with `DBSPEC_STATUS_NOT_FOUND` for an unknown protocol id (`mysql`, `postgresql`, `tds`, ...).
+//
+// # Safety
+// `specs` must be NULL or a live handle; `protocol` NULL or a NUL-terminated string; `out` NULL or valid
+// for writes.
+DbspecStatus dbspec_detection_query_count(const struct DbspecSpecs *specs,
+                                          const char *protocol,
+                                          size_t *out);
+
+// Query number `index` (from 0) that detection on `protocol` needs, written to `*out`.
+//
+// `*out` is the SQL to run (answer: the first column of the first row as text), or NULL for the handshake
+// (answer: the version text the server sent when the connection was opened, e.g. `mysql_get_server_info`).
+// The string is owned by the `DbspecSpecs` handle: valid until it is freed; do not free it.
+//
+// # Safety
+// `specs` must be NULL or a live handle; `protocol` NULL or a NUL-terminated string; `out` NULL or valid
+// for writes.
+DbspecStatus dbspec_detection_query(const struct DbspecSpecs *specs,
+                                    const char *protocol,
+                                    size_t index,
+                                    const char **out);
+
+// Detects engine and version on `protocol` from the answers to its queries.
+//
+// `answers[i]` is the answer to query `i` of `dbspec_detection_query`, or NULL if that query failed;
+// `count` must equal `dbspec_detection_query_count`. Answers that are not valid UTF-8 are read lossily.
+// On success `*out` holds the engine and version; `out->engine` is NULL if no engine matched.
+//
+// # Safety
+// `specs` must be NULL or a live handle; `protocol` NULL or a NUL-terminated string; `answers` valid for
+// reads of `count` pointers, each NULL or a NUL-terminated string (`answers` may be NULL if `count` is 0);
+// `out` NULL or valid for writes.
+DbspecStatus dbspec_detect(const struct DbspecSpecs *specs,
+                           const char *protocol,
+                           const char *const *answers,
+                           size_t count,
+                           struct DbspecDetected *out);
 
 #ifdef __cplusplus
 }  // extern "C"

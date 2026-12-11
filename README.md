@@ -7,7 +7,7 @@ It holds no database facts of its own; a new engine or version is a change to da
 
 Status: early. The ABI is `0.x` and not stable yet. What exists: loading the bundle (format version
 check), the ABI basics (status codes, per-thread error messages, string ownership, no panics across the
-boundary). Next: engine detection, profiles, capabilities, keywords, lexer (slice 1 in
+boundary) and engine detection. Next: profiles, capabilities, keywords, lexer (slice 1 in
 [ADR-0001](docs/adr/0001-rust-library-with-c-abi-over-the-database-specs-bundle.md)).
 
 ## Using it from C (or Pascal, .NET, ...)
@@ -28,6 +28,31 @@ if (dbspec_specs_engine_ids_json(specs, &ids) == DBSPEC_STATUS_OK) {
 dbspec_specs_free(specs);
 ```
 
+### Detecting engine and version
+
+The library runs no queries. It names the queries detection needs on a wire protocol; the caller runs
+each once on its connection and hands the answers back:
+
+```c
+size_t count = 0;
+dbspec_detection_query_count(specs, "mysql", &count);
+const char *answers[8];
+for (size_t i = 0; i < count; i++) {
+    const char *query = NULL;               /* NULL = the handshake's version text */
+    dbspec_detection_query(specs, "mysql", i, &query);
+    answers[i] = query ? run_first_value(conn, query)       /* NULL if the query failed */
+                       : mysql_get_server_info(conn);
+}
+DbspecDetected found;
+if (dbspec_detect(specs, "mysql", answers, count, &found) == DBSPEC_STATUS_OK && found.engine)
+    printf("%s %u.%u.%u\n", found.engine, found.major, found.minor, found.patch);   /* mariadb 11.4.5 */
+```
+
+The algorithm (order of engines, which query or handshake, which pattern) comes entirely from the
+bundle: database-specs' README, "Engine detection".
+
+### Conventions
+
 - [`include/dbspec.h`](include/dbspec.h) is generated from `src/ffi.rs` by cbindgen and checked in.
 - Builds: `libdbspec.so` / `dbspec.dll` / `libdbspec.dylib` (cdylib) and `libdbspec.a` (staticlib).
 - Strings are UTF-8. Strings the library returns through `char **out` are freed with `dbspec_string_free`.
@@ -41,9 +66,10 @@ Needs a Rust toolchain and [uv](https://docs.astral.sh/uv/) (to build the bundle
 ```bash
 git submodule update --init          # vendor/database-specs, pinned
 scripts/build-bundle.sh              # -> vendor/database-specs/dist/db-specs.json
-cargo test                           # unit tests, bundle tests, header check
+cargo test                           # unit tests, bundle and conformance tests, header check
 scripts/c-smoke.sh                   # compile and run tests/c/smoke.c against the cdylib
 DBSPEC_UPDATE_HEADER=1 cargo test --test header   # regenerate include/dbspec.h after changing src/ffi.rs
+scripts/update-detection-fixtures.py ../database-specs   # detection cases from real servers (after dbspecs test)
 cargo build --release --target x86_64-pc-windows-gnu   # Win64 (needs MinGW-w64)
 ```
 
