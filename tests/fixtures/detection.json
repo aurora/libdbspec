@@ -1,5 +1,5 @@
 {
- "source": "database-specs 8ffecaf dist/verification (dbspecs test)",
+ "source": "database-specs 43d2815 dist/verification (dbspecs test)",
  "cases": [
   {
    "target": "manticore-25.0",
