@@ -7,6 +7,7 @@ Decisions: `docs/adr/` (ADR-0001 is the founding one). Content is written in Eng
 
 ```bash
 scripts/build-bundle.sh                          # bundle from the pinned submodule (needs uv)
+scripts/move-database-specs.sh [REV]             # move the pin, rebuild, regenerate fixtures, test (skill: /move-database-specs)
 cargo test                                       # unit + bundle tests + header check
 cargo fmt && cargo clippy --all-targets -- -D warnings
 scripts/c-smoke.sh                               # C caller against the cdylib
@@ -29,6 +30,8 @@ scripts/update-operation-fixtures.py ../database-specs  # tests/fixtures/operati
   reference the library must match.
 - **Format versions:** `SUPPORTED_FORMAT_VERSIONS` in `src/specs.rs`. Moving the submodule to a newer
   database-specs commit: read its `BUNDLE-FORMAT.md` entries since the old commit and implement them first.
+  `scripts/move-database-specs.sh` does the mechanical part and prints those entries; the `move-database-specs`
+  skill is the whole procedure. The daily canary workflow runs the same script against database-specs' main.
 - **C ABI** (`src/ffi.rs`): every fallible function returns `DbspecStatus` and runs its body in `guard`
   (catches panics, sets `dbspec_last_error`); out-pointers are set to NULL on failure; returned strings are
   freed with `dbspec_string_free`. Status values and existing signatures never change; new functions bump

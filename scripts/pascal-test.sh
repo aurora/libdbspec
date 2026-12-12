@@ -3,7 +3,8 @@
 # Needs Free Pascal 3.2 (fpc). Extra compiler options in FPC_OPTS; fpcunit arguments are passed on.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo build
+# Without cargo (e.g. inside a Free Pascal container) the library built on the host is used.
+if command -v cargo >/dev/null; then cargo build; fi
 mkdir -p target/pascal/units
 set -f   # keep '*' in FPC_OPTS for the compiler
 # shellcheck disable=SC2086

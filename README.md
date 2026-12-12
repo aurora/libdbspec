@@ -181,6 +181,7 @@ Needs a Rust toolchain and [uv](https://docs.astral.sh/uv/) (to build the bundle
 ```bash
 git submodule update --init          # vendor/database-specs, pinned
 scripts/build-bundle.sh              # -> vendor/database-specs/dist/db-specs.json
+scripts/move-database-specs.sh [REV] # move the pin (default origin/main): bundle, fixtures, all tests
 cargo test                           # unit tests, bundle and conformance tests, header check
 scripts/c-smoke.sh                   # compile and run tests/c/smoke.c against the cdylib
 scripts/pascal-test.sh               # Pascal binding tests (needs Free Pascal 3.2)
@@ -192,6 +193,9 @@ scripts/update-query-fixtures.py ../database-specs       # queries, placeholders
 scripts/update-operation-fixtures.py ../database-specs   # rendered operation statements of dbspecs show operation
 cargo build --release --target x86_64-pc-windows-gnu   # Win64 (needs MinGW-w64)
 ```
+
+A daily canary workflow (`.github/workflows/canary.yml`) runs `scripts/move-database-specs.sh` against
+database-specs' main: when it fails, database-specs has something the library does not implement yet.
 
 Decisions are recorded in [docs/adr](docs/adr/README.md).
 
