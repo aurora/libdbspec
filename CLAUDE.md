@@ -10,6 +10,7 @@ scripts/build-bundle.sh                          # bundle from the pinned submod
 cargo test                                       # unit + bundle tests + header check
 cargo fmt && cargo clippy --all-targets -- -D warnings
 scripts/c-smoke.sh                               # C caller against the cdylib
+scripts/pascal-test.sh                           # Pascal binding (bindings/pascal) tests, needs fpc
 DBSPEC_UPDATE_HEADER=1 cargo test --test header  # regenerate include/dbspec.h
 scripts/update-detection-fixtures.py ../database-specs  # tests/fixtures/detection.json from dbspecs test results
 scripts/update-profile-fixtures.py ../database-specs    # tests/fixtures/profiles.json from dbspecs show
@@ -32,6 +33,10 @@ scripts/update-operation-fixtures.py ../database-specs  # tests/fixtures/operati
   (catches panics, sets `dbspec_last_error`); out-pointers are set to NULL on failure; returned strings are
   freed with `dbspec_string_free`. Status values and existing signatures never change; new functions bump
   `DBSPEC_ABI_VERSION_MINOR`. Regenerate and commit `include/dbspec.h` with every ABI change.
+- **Bindings** (`bindings/<language>/`) follow the header: an ABI change updates
+  `bindings/pascal/src/DbSpec.Native.pas` (checked by `tests/pascal_binding.rs`) and the object API in `DbSpec.pas`.
+  Bindings add no rules of their own; they convert and own handles. Pascal code is FPC 3.2 + Delphi compatible
+  (`{$mode delphi}`, no generics or anonymous methods); Delphi is unverified.
 - **Conformance data is generated, never written by hand.** `tests/fixtures/detection.json` comes from
   database-specs' `dist/verification` (what real servers answered in `dbspecs test`), `profiles.json`,
   `lexer.json`, `queries.json` and `operations.json` from its resolver, reference lexer and query reference (`dbspecs show`,

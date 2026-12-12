@@ -30,6 +30,10 @@ jobs:
         run: cargo test
       - name: C smoke test
         run: scripts/c-smoke.sh
+      - name: Install Free Pascal
+        run: sudo apt-get update && sudo apt-get install -y fpc
+      - name: Pascal binding tests
+        run: scripts/pascal-test.sh
 
   windows-gnu:
     # The target QueryMole builds for: Win64, cross-compiled from Linux with MinGW-w64.

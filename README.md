@@ -11,7 +11,8 @@ boundary), engine detection, and per server a profile with capability and keywor
 statement splitter (slice 1 of
 [ADR-0001](docs/adr/0001-rust-library-with-c-abi-over-the-database-specs-bundle.md)), and slice 2: query
 contracts (the SQL variant, inline parameters, placeholders in the driver's style, transforms, quoting) and client
-operations (statements rendered from the operation templates).
+operations (statements rendered from the operation templates). A Pascal binding (Free Pascal, Delphi) is in
+[bindings/pascal](bindings/pascal/README.md).
 
 ## Using it from C (or Pascal, .NET, ...)
 
@@ -182,6 +183,7 @@ git submodule update --init          # vendor/database-specs, pinned
 scripts/build-bundle.sh              # -> vendor/database-specs/dist/db-specs.json
 cargo test                           # unit tests, bundle and conformance tests, header check
 scripts/c-smoke.sh                   # compile and run tests/c/smoke.c against the cdylib
+scripts/pascal-test.sh               # Pascal binding tests (needs Free Pascal 3.2)
 DBSPEC_UPDATE_HEADER=1 cargo test --test header   # regenerate include/dbspec.h after changing src/ffi.rs
 scripts/update-detection-fixtures.py ../database-specs   # detection cases from real servers (after dbspecs test)
 scripts/update-profile-fixtures.py ../database-specs     # capability / keyword answers of dbspecs show
