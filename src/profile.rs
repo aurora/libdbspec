@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::{Error, Result};
 use crate::lexer::{Lexer, Token, Unit};
+use crate::lexical::Lexical;
 use crate::specs::{KeywordList, Specs};
 use crate::version::Version;
 
@@ -135,14 +136,35 @@ impl<'s> Profile<'s> {
         &self.settings
     }
 
-    fn lexer(&self) -> Result<Lexer<'_>> {
+    pub(crate) fn specs(&self) -> &'s Specs {
+        self.specs
+    }
+
+    pub(crate) fn lexical(&self) -> Result<&'s Lexical> {
         let engine = &self.specs.engines[self.engine];
-        let lexical = engine
+        engine
             .lexical
             .as_ref()
             .and_then(|id| self.specs.lexicals.get(id))
-            .ok_or_else(|| Error::NotFound(format!("lexical spec of engine {:?}", self.engine)))?;
-        Ok(Lexer::new(lexical, self.version, &self.settings))
+            .ok_or_else(|| Error::NotFound(format!("lexical spec of engine {:?}", self.engine)))
+    }
+
+    /// `name` as a quoted identifier (database-specs README, "Queries and templates"). Fails with
+    /// `InvalidValue` where the dialect cannot write it (the closing quote without an escape).
+    pub fn quote_identifier(&self, name: &str) -> Result<String> {
+        self.lexical()?
+            .quote_identifier(name, self.version, &self.settings)
+    }
+
+    /// `value` as a string literal, with the escapes of the session settings (`NO_BACKSLASH_ESCAPES`,
+    /// `standard_conforming_strings`). Fails with `InvalidValue` where the dialect cannot write it.
+    pub fn quote_string(&self, value: &str) -> Result<String> {
+        self.lexical()?
+            .quote_string(value, self.version, &self.settings)
+    }
+
+    fn lexer(&self) -> Result<Lexer<'_>> {
+        Ok(Lexer::new(self.lexical()?, self.version, &self.settings))
     }
 
     /// The tokens of `sql` (database-specs README, "Lexing and splitting"). Fails with `NotFound` when the

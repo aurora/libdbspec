@@ -219,12 +219,10 @@ impl<'s> Lexer<'s> {
     }
 
     fn escapes(&self, q: &Quote) -> (bool, bool) {
-        let active = |kind| {
-            q.escapes
-                .iter()
-                .any(|e| e.kind == kind && e.when.as_ref().is_none_or(|c| c.holds(self.settings)))
-        };
-        (active(EscapeKind::Double), active(EscapeKind::Backslash))
+        (
+            q.escape(EscapeKind::Double, self.settings),
+            q.escape(EscapeKind::Backslash, self.settings),
+        )
     }
 
     /// From just after the opening delimiter: (end, unterminated).

@@ -74,6 +74,8 @@ int main(int argc, char **argv) {
     DbspecProfile *missing = NULL;
     CHECK(dbspec_profile_new(specs, "no-such-engine", 1, 0, 0, &missing) == DBSPEC_STATUS_NOT_FOUND);
     CHECK(missing == NULL);
+    DbspecProfile *manticore = NULL;
+    CHECK(dbspec_profile_new(specs, "manticore", 13, 0, 0, &manticore) == DBSPEC_STATUS_OK);
     dbspec_specs_free(specs);
 
     DbspecSupport support = DBSPEC_SUPPORT_UNKNOWN;
@@ -119,7 +121,44 @@ int main(int argc, char **argv) {
     printf("tokens %zu\n", dbspec_token_list_len(tokens));
     dbspec_token_list_free(tokens);
     dbspec_profile_free(ansi);
+
+    /* A query: placeholders in the driver's style (libmariadb: ?), values in that order. */
+    DbspecQuery *columns_query = NULL;
+    CHECK(dbspec_profile_query(profile, "introspection.list-columns", &columns_query) == DBSPEC_STATUS_OK);
+    DbspecBoundQuery *bound = NULL;
+    CHECK(dbspec_query_bind(columns_query, NULL, 0, DBSPEC_PLACEHOLDER_KIND_POSITIONAL, "?", &bound) == DBSPEC_STATUS_OK);
+    CHECK(strchr(dbspec_bound_query_sql(bound), '?') != NULL && strstr(dbspec_bound_query_sql(bound), ":schema") == NULL);
+    printf("list-columns takes %zu values, first :%s\n", dbspec_bound_query_param_count(bound),
+           dbspec_bound_query_param_name(bound, 0));
+    dbspec_bound_query_free(bound);
+    CHECK(dbspec_query_transform(columns_query, NULL, 0, NULL, 0, NULL, 0, NULL) == DBSPEC_STATUS_INVALID_ARGUMENT);
+    dbspec_query_free(columns_query);
+    char *quoted = NULL;
+    CHECK(dbspec_profile_quote_identifier(profile, "a`b", &quoted) == DBSPEC_STATUS_OK);
+    CHECK(strcmp(quoted, "`a``b`") == 0);
+    dbspec_string_free(quoted);
     dbspec_profile_free(profile);
+
+    /* Manticore has no catalog: DESCRIBE {{table}} and a transform of its raw rows. */
+    DbspecQuery *describe = NULL;
+    CHECK(dbspec_profile_query(manticore, "introspection.list-columns", &describe) == DBSPEC_STATUS_OK);
+    DbspecParam params[] = {{"schema", "Manticore"}, {"table", "docs"}};
+    CHECK(dbspec_query_bind(describe, params, 2, DBSPEC_PLACEHOLDER_KIND_POSITIONAL, "?", &bound) == DBSPEC_STATUS_OK);
+    CHECK(strstr(dbspec_bound_query_sql(bound), "`docs`") != NULL);
+    dbspec_bound_query_free(bound);
+    const char *raw_columns[] = {"Field", "Type", "Properties"};
+    const char *raw_cells[] = {"id", "bigint", "", "title", "text", "indexed stored"};
+    DbspecRows *rows = NULL;
+    CHECK(dbspec_query_transform(describe, params, 2, raw_columns, 3, raw_cells, 2, &rows) == DBSPEC_STATUS_OK);
+    CHECK(dbspec_rows_len(rows) == 2);
+    DbspecCell cell;
+    CHECK(dbspec_rows_get(rows, 1, 3, &cell) == DBSPEC_STATUS_OK); /* ordinal_position */
+    CHECK(cell.kind == DBSPEC_CELL_KIND_INTEGER && cell.integer == 2);
+    CHECK(strcmp(dbspec_rows_column_name(rows, 3), "ordinal_position") == 0);
+    printf("transformed %zu rows x %zu columns\n", dbspec_rows_len(rows), dbspec_rows_column_count(rows));
+    dbspec_rows_free(rows);
+    dbspec_query_free(describe);
+    dbspec_profile_free(manticore);
 
     /* Errors: status code, message per thread, NULL handle. */
     static const char bad[] = "{\"format_version\": 999, \"engines\": {}}";

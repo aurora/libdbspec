@@ -17,13 +17,14 @@ use crate::detect::DetectionQuery;
 use crate::error::{DbspecStatus, Error, Result};
 use crate::lexer::{Token, TokenKind, Unit, UnitKind};
 use crate::profile::{KeywordStatus, Profile, Support};
+use crate::query::{Cell, PlaceholderStyle, QueryVariant};
 use crate::specs::Specs;
 use crate::version::Version;
 
 /// Major version of the C ABI. Changes only when the ABI breaks; `0` while the ABI is not stable yet.
 pub const DBSPEC_ABI_VERSION_MAJOR: u32 = 0;
 /// Minor version of the C ABI. Grows when functions are added within one major version.
-pub const DBSPEC_ABI_VERSION_MINOR: u32 = 4;
+pub const DBSPEC_ABI_VERSION_MINOR: u32 = 5;
 
 /// A loaded bundle. Immutable; one handle may be used from several threads at the same time.
 pub struct DbspecSpecs {
@@ -1062,6 +1063,589 @@ pub unsafe extern "C" fn dbspec_profile_split_json(
     })
 }
 
+/// `name` as a quoted identifier of this server's dialect and session settings (database-specs README,
+/// "Queries and templates"). Fails with `INVALID_VALUE` where the dialect cannot write it.
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `name` NULL or a NUL-terminated string; `out` NULL or valid for
+/// writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_quote_identifier(
+    profile: *const DbspecProfile,
+    name: *const c_char,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let name = unsafe { str_arg(name, "name") }?;
+        *out = into_c_string(profile.profile()?.quote_identifier(name)?)?;
+        Ok(())
+    })
+}
+
+/// `value` as a string literal of this server's dialect, with the escapes of its session settings
+/// (`NO_BACKSLASH_ESCAPES`, `standard_conforming_strings`). Fails with `INVALID_VALUE` where the dialect cannot
+/// write it.
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// As `dbspec_profile_quote_identifier`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_quote_string(
+    profile: *const DbspecProfile,
+    value: *const c_char,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let value = unsafe { str_arg(value, "value") }?;
+        *out = into_c_string(profile.profile()?.quote_string(value)?)?;
+        Ok(())
+    })
+}
+
+// --- queries (database-specs README, "Queries and templates") ---
+
+/// A query for one server: the contract and its variant (`dbspec_profile_query`). Immutable; keeps the bundle
+/// alive.
+pub struct DbspecQuery {
+    profile: DbspecProfile,
+    id: String,
+}
+
+impl DbspecQuery {
+    fn with<T>(&self, body: impl FnOnce(&QueryVariant<'_>) -> Result<T>) -> Result<T> {
+        let profile = self.profile.profile()?;
+        body(&profile.query(&self.id)?)
+    }
+}
+
+/// A query parameter, as text (read per the parameter's type: integers in decimal, booleans `1`/`0`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DbspecParam {
+    pub name: *const c_char,
+    pub value: *const c_char,
+}
+
+/// How a driver writes placeholders (`dbspec_query_bind`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbspecPlaceholderKind {
+    /// The text alone (`?`); values in order of occurrence, a name used twice twice.
+    Positional = 0,
+    /// The text and a number (`$1`); names numbered in order of first occurrence.
+    Numbered = 1,
+    /// The text and the name (`:name`, `@name`).
+    Named = 2,
+}
+
+/// The SQL in a driver's placeholder style and the parameter names in the order the driver takes the values.
+pub struct DbspecBoundQuery {
+    sql: CString,
+    names: Vec<CString>,
+}
+
+/// Kind of a transformed cell.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbspecCellKind {
+    Null = 0,
+    Text = 1,
+    Integer = 2,
+    Boolean = 3,
+}
+
+/// A cell of transformed rows. `text` is set for `TEXT` (valid until the rows are freed), `integer` for
+/// `INTEGER`, `boolean` for `BOOLEAN`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DbspecCell {
+    pub kind: DbspecCellKind,
+    pub text: *const c_char,
+    pub integer: i64,
+    pub boolean: bool,
+}
+
+/// Transformed rows: the contract's columns, then the variant's extra columns.
+pub struct DbspecRows {
+    columns: Vec<CString>,
+    /// Row-major.
+    cells: Vec<DbspecCell>,
+    _strings: Vec<CString>,
+}
+
+// SAFETY: the raw pointers point into `_strings`, owned by the same value and never mutated.
+unsafe impl Send for DbspecRows {}
+// SAFETY: as above.
+unsafe impl Sync for DbspecRows {}
+
+unsafe fn query_arg<'a>(ptr: *const DbspecQuery) -> Result<&'a DbspecQuery> {
+    // SAFETY: a live handle per the caller's contract when non-NULL.
+    unsafe { ptr.as_ref() }.ok_or_else(|| Error::InvalidArgument("query is NULL".to_owned()))
+}
+
+/// The parameters as (name, value) pairs.
+unsafe fn params_arg<'a>(
+    params: *const DbspecParam,
+    count: usize,
+) -> Result<Vec<(&'a str, &'a str)>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    if params.is_null() {
+        return Err(Error::InvalidArgument("params is NULL".to_owned()));
+    }
+    // SAFETY: `count` readable elements per the caller's contract.
+    let params = unsafe { std::slice::from_raw_parts(params, count) };
+    params
+        .iter()
+        .map(|p| {
+            // SAFETY: NUL-terminated strings per the caller's contract.
+            Ok((unsafe { str_arg(p.name, "param name") }?, unsafe {
+                str_arg(p.value, "param value")
+            }?))
+        })
+        .collect()
+}
+
+fn c_string(value: &str) -> Result<CString> {
+    CString::new(value).map_err(|_| Error::InvalidValue(format!("string contains NUL: {value:?}")))
+}
+
+/// The query `id` for this server. Fails with `NOT_FOUND` for an id that is not in the bundle and `NO_VARIANT`
+/// when no variant applies (a gap, or the engine lacks the feature).
+///
+/// On success `*out` receives a handle to free with `dbspec_query_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `id` NULL or a NUL-terminated string; `out` NULL or valid for
+/// writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_query(
+    profile: *const DbspecProfile,
+    id: *const c_char,
+    out: *mut *mut DbspecQuery,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let id = unsafe { str_arg(id, "id") }?;
+        profile.profile()?.query(id)?;
+        *out = Box::into_raw(Box::new(DbspecQuery {
+            profile: DbspecProfile {
+                specs: Arc::clone(&profile.specs),
+                engine: profile.engine.clone(),
+                version: profile.version,
+                settings: profile.settings.clone(),
+            },
+            id: id.to_owned(),
+        }));
+        Ok(())
+    })
+}
+
+/// Frees a query handle. NULL is ignored.
+///
+/// # Safety
+/// `query` must be NULL or a handle from `dbspec_profile_query` that has not been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_query_free(query: *mut DbspecQuery) {
+    if !query.is_null() {
+        // SAFETY: allocated by `Box::into_raw`, per the caller's contract.
+        drop(unsafe { Box::from_raw(query) });
+    }
+}
+
+/// The query as JSON: `{"id", "title", "parameters": [{"name", "type"}], "columns": [{"name", "type",
+/// "nullable", "enum"?}], "extra_columns": [name], "inline_parameters": [name], "transform": bool, "sql"}`
+/// (`sql` as in the bundle, with `{{name}}` and `:name`).
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `query` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_query_info_json(
+    query: *const DbspecQuery,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let query = unsafe { query_arg(query) }?;
+        *out = into_c_string(query.with(|q| Ok(q.info_json()))?)?;
+        Ok(())
+    })
+}
+
+/// The SQL with the inline parameters quoted and substituted and the placeholders in the driver's style
+/// (`kind` with `text`: `POSITIONAL` + `"?"`, `NUMBERED` + `"$"`, `NAMED` + `":"`). Only the inline parameters
+/// are needed; `INVALID_VALUE` when one is missing or cannot be quoted in this dialect.
+///
+/// On success `*out` receives a handle to free with `dbspec_bound_query_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `query` must be NULL or a live handle; `params` NULL (with `count` 0) or `count` readable parameters;
+/// `text` NULL or a NUL-terminated string; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_query_bind(
+    query: *const DbspecQuery,
+    params: *const DbspecParam,
+    count: usize,
+    kind: DbspecPlaceholderKind,
+    text: *const c_char,
+    out: *mut *mut DbspecBoundQuery,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let query = unsafe { query_arg(query) }?;
+        // SAFETY: forwarded caller contract.
+        let params = unsafe { params_arg(params, count) }?;
+        // SAFETY: forwarded caller contract.
+        let text = unsafe { str_arg(text, "text") }?.to_owned();
+        let style = match kind {
+            DbspecPlaceholderKind::Positional => PlaceholderStyle::Positional(text),
+            DbspecPlaceholderKind::Numbered => PlaceholderStyle::Numbered(text),
+            DbspecPlaceholderKind::Named => PlaceholderStyle::Named(text),
+        };
+        let (sql, names) = query.with(|q| Ok(q.render(&params)?.bind(&style)))?;
+        *out = Box::into_raw(Box::new(DbspecBoundQuery {
+            sql: c_string(&sql)?,
+            names: names.iter().map(|n| c_string(n)).collect::<Result<_>>()?,
+        }));
+        Ok(())
+    })
+}
+
+/// The bound SQL; valid until the handle is freed. NULL for a NULL handle.
+///
+/// # Safety
+/// `bound` must be NULL or a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_bound_query_sql(bound: *const DbspecBoundQuery) -> *const c_char {
+    // SAFETY: a live handle per the caller's contract when non-NULL.
+    unsafe { bound.as_ref() }.map_or(std::ptr::null(), |b| b.sql.as_ptr())
+}
+
+/// How many values the driver takes (0 for a NULL handle).
+///
+/// # Safety
+/// `bound` must be NULL or a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_bound_query_param_count(bound: *const DbspecBoundQuery) -> usize {
+    // SAFETY: a live handle per the caller's contract when non-NULL.
+    unsafe { bound.as_ref() }.map_or(0, |b| b.names.len())
+}
+
+/// The parameter name of value number `index` (from 0); valid until the handle is freed. NULL for a NULL
+/// handle or an index out of range.
+///
+/// # Safety
+/// `bound` must be NULL or a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_bound_query_param_name(
+    bound: *const DbspecBoundQuery,
+    index: usize,
+) -> *const c_char {
+    // SAFETY: a live handle per the caller's contract when non-NULL.
+    unsafe { bound.as_ref() }
+        .and_then(|b| b.names.get(index))
+        .map_or(std::ptr::null(), |n| n.as_ptr())
+}
+
+/// Frees a bound query. NULL is ignored.
+///
+/// # Safety
+/// `bound` must be NULL or a handle from `dbspec_query_bind` that has not been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_bound_query_free(bound: *mut DbspecBoundQuery) {
+    if !bound.is_null() {
+        // SAFETY: allocated by `Box::into_raw`, per the caller's contract.
+        drop(unsafe { Box::from_raw(bound) });
+    }
+}
+
+/// The SQL with inline parameters and its placeholders as JSON, like `rendered` in `dbspecs show query ...
+/// --param --json`: `{"sql", "placeholders": [{"name", "start", "end"}]}`, offsets in bytes.
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// As `dbspec_query_bind`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_query_render_json(
+    query: *const DbspecQuery,
+    params: *const DbspecParam,
+    count: usize,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let query = unsafe { query_arg(query) }?;
+        // SAFETY: forwarded caller contract.
+        let params = unsafe { params_arg(params, count) }?;
+        *out = into_c_string(query.with(|q| Ok(q.render(&params)?.to_json()))?)?;
+        Ok(())
+    })
+}
+
+/// Runs the variant's transform on raw rows: `columns` names the `column_count` raw columns, `cells` holds
+/// `row_count * column_count` values row by row (text as the client read it, NULL for SQL NULL). Fails with
+/// `INVALID_ARGUMENT` for a variant without a transform (its SQL returns the contract's columns) and
+/// `INVALID_VALUE` for a row that does not fit.
+///
+/// On success `*out` receives rows to free with `dbspec_rows_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `query` must be NULL or a live handle; `params` as in `dbspec_query_bind`; `columns` `column_count`
+/// NUL-terminated strings; `cells` `row_count * column_count` pointers, each NULL or a NUL-terminated string;
+/// `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_query_transform(
+    query: *const DbspecQuery,
+    params: *const DbspecParam,
+    param_count: usize,
+    columns: *const *const c_char,
+    column_count: usize,
+    cells: *const *const c_char,
+    row_count: usize,
+    out: *mut *mut DbspecRows,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let query = unsafe { query_arg(query) }?;
+        // SAFETY: forwarded caller contract.
+        let params = unsafe { params_arg(params, param_count) }?;
+        let total = row_count.checked_mul(column_count).ok_or_else(|| {
+            Error::InvalidArgument("row_count * column_count overflows".to_owned())
+        })?;
+        let slice =
+            |ptr: *const *const c_char, len: usize, name: &str| -> Result<&[*const c_char]> {
+                if len == 0 {
+                    Ok(&[])
+                } else if ptr.is_null() {
+                    Err(Error::InvalidArgument(format!("{name} is NULL")))
+                } else {
+                    // SAFETY: `len` readable pointers per the caller's contract.
+                    Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
+                }
+            };
+        let names = slice(columns, column_count, "columns")?
+            .iter()
+            // SAFETY: NUL-terminated strings per the caller's contract.
+            .map(|&p| unsafe { str_arg(p, "column name") })
+            .collect::<Result<Vec<_>>>()?;
+        let values = slice(cells, total, "cells")?
+            .iter()
+            .map(|&p| {
+                if p.is_null() {
+                    Ok(None)
+                } else {
+                    // SAFETY: NUL-terminated string per the caller's contract.
+                    unsafe { str_arg(p, "cell") }.map(Some)
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let rows: Vec<Vec<Option<&str>>> = if column_count == 0 {
+            vec![Vec::new(); row_count]
+        } else {
+            values.chunks(column_count).map(<[_]>::to_vec).collect()
+        };
+        let (result_columns, result) = query.with(|q| {
+            let names_out: Vec<String> = q
+                .columns()
+                .iter()
+                .map(|c| c.name.clone())
+                .chain(q.extra_columns().into_iter().map(str::to_owned))
+                .collect();
+            Ok((names_out, q.transform(&params, &names, &rows)?))
+        })?;
+        let mut strings = Vec::new();
+        let mut cells_out = Vec::with_capacity(result.len() * result_columns.len());
+        for cell in result.iter().flatten() {
+            let mut c = DbspecCell {
+                kind: DbspecCellKind::Null,
+                text: std::ptr::null(),
+                integer: 0,
+                boolean: false,
+            };
+            match cell {
+                Cell::Null => {}
+                Cell::Text(t) => {
+                    let s = c_string(t)?;
+                    c.kind = DbspecCellKind::Text;
+                    c.text = s.as_ptr();
+                    strings.push(s);
+                }
+                Cell::Integer(i) => {
+                    c.kind = DbspecCellKind::Integer;
+                    c.integer = *i;
+                }
+                Cell::Boolean(b) => {
+                    c.kind = DbspecCellKind::Boolean;
+                    c.boolean = *b;
+                }
+            }
+            cells_out.push(c);
+        }
+        *out = Box::into_raw(Box::new(DbspecRows {
+            columns: result_columns
+                .iter()
+                .map(|n| c_string(n))
+                .collect::<Result<_>>()?,
+            cells: cells_out,
+            _strings: strings,
+        }));
+        Ok(())
+    })
+}
+
+/// Number of columns of transformed rows (0 for NULL).
+///
+/// # Safety
+/// `rows` must be NULL or live rows.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_rows_column_count(rows: *const DbspecRows) -> usize {
+    // SAFETY: live rows per the caller's contract when non-NULL.
+    unsafe { rows.as_ref() }.map_or(0, |r| r.columns.len())
+}
+
+/// Name of column `index` (from 0); valid until the rows are freed. NULL for NULL or out of range.
+///
+/// # Safety
+/// `rows` must be NULL or live rows.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_rows_column_name(
+    rows: *const DbspecRows,
+    index: usize,
+) -> *const c_char {
+    // SAFETY: live rows per the caller's contract when non-NULL.
+    unsafe { rows.as_ref() }
+        .and_then(|r| r.columns.get(index))
+        .map_or(std::ptr::null(), |n| n.as_ptr())
+}
+
+/// Number of rows (0 for NULL).
+///
+/// # Safety
+/// `rows` must be NULL or live rows.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_rows_len(rows: *const DbspecRows) -> usize {
+    // SAFETY: live rows per the caller's contract when non-NULL.
+    unsafe { rows.as_ref() }.map_or(0, |r| {
+        if r.columns.is_empty() {
+            0
+        } else {
+            r.cells.len() / r.columns.len()
+        }
+    })
+}
+
+/// The cell at `row`, `column` (from 0), copied to `*out`; its text stays valid until the rows are freed.
+///
+/// # Safety
+/// `rows` must be NULL or live rows; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_rows_get(
+    rows: *const DbspecRows,
+    row: usize,
+    column: usize,
+    out: *mut DbspecCell,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        // SAFETY: live rows per the caller's contract when non-NULL.
+        let rows = unsafe { rows.as_ref() }
+            .ok_or_else(|| Error::InvalidArgument("rows is NULL".to_owned()))?;
+        let width = rows.columns.len();
+        if column >= width
+            || row
+                .checked_mul(width)
+                .is_none_or(|i| i + column >= rows.cells.len())
+        {
+            return Err(Error::InvalidArgument(format!(
+                "cell ({row}, {column}) is outside {} rows x {width} columns",
+                rows.cells.len().checked_div(width).unwrap_or(0)
+            )));
+        }
+        *out = rows.cells[row * width + column];
+        Ok(())
+    })
+}
+
+/// Frees transformed rows. NULL is ignored.
+///
+/// # Safety
+/// `rows` must be NULL or rows from `dbspec_query_transform` that have not been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_rows_free(rows: *mut DbspecRows) {
+    if !rows.is_null() {
+        // SAFETY: allocated by `Box::into_raw`, per the caller's contract.
+        drop(unsafe { Box::from_raw(rows) });
+    }
+}
+
+/// `dbspec_query_transform` with JSON, like `rows` in `dbspecs show query ... --rows --json`: raw rows
+/// `[{"column": "text" | null, ...}]` in, `[{"name": value, ...}]` out.
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `query` must be NULL or a live handle; `params` as in `dbspec_query_bind`; `raw_rows` NULL or a
+/// NUL-terminated string; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_query_transform_json(
+    query: *const DbspecQuery,
+    params: *const DbspecParam,
+    count: usize,
+    raw_rows: *const c_char,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let query = unsafe { query_arg(query) }?;
+        // SAFETY: forwarded caller contract.
+        let params = unsafe { params_arg(params, count) }?;
+        // SAFETY: forwarded caller contract.
+        let raw_rows = unsafe { str_arg(raw_rows, "raw_rows") }?;
+        *out = into_c_string(query.with(|q| q.transform_json(&params, raw_rows))?)?;
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1443,5 +2027,186 @@ mod tests {
         assert!(json.is_null());
         unsafe { dbspec_profile_free(with) };
         unsafe { dbspec_profile_free(profile) };
+    }
+
+    #[test]
+    fn queries_bind_and_transform() {
+        let (status, handle) = load(
+            r#"{"format_version": 3, "engines": {"e": {"name": "E", "lexical": "l"}},
+                "lexical": {"l": {
+                    "identifiers": {"quotes": [{"open": "`", "close": "`", "escape": ["double"]}],
+                                    "preferred_quote": "`", "word_pattern": "[a-z_]+"},
+                    "strings": [{"kind": "string", "open": "'", "close": "'", "escape": ["double"]}],
+                    "comments": [], "numbers": [], "statements": {"terminator": ";"}}},
+                "queries": {"q": {"title": "Q", "parameters": [{"name": "t", "type": "string"}],
+                    "result": {"columns": [{"name": "n", "type": "string", "nullable": false},
+                                           {"name": "k", "type": "boolean", "nullable": false}]},
+                    "variants": [{"engine": "e", "since": "2", "file": "e.sql", "sql": "SHOW {{t}} :t, :t",
+                        "inline_parameters": {"t": "identifier"},
+                        "transform": {"n": {"column": "Name"}, "k": {"column": "Key", "equals": "PRI"}},
+                        "extra_columns": [{"name": "x", "column": "Extra"}]}]}}}"#,
+        );
+        assert_eq!(status, DbspecStatus::Ok);
+        let new_profile = |major| {
+            let mut profile = ptr::null_mut();
+            assert_eq!(
+                unsafe { dbspec_profile_new(handle, c"e".as_ptr(), major, 0, 0, &mut profile) },
+                DbspecStatus::Ok
+            );
+            profile
+        };
+        let (old, profile) = (new_profile(1), new_profile(2));
+        unsafe { dbspec_specs_free(handle) };
+
+        let mut query = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_profile_query(old, c"q".as_ptr(), &mut query) },
+            DbspecStatus::NoVariant
+        );
+        assert!(query.is_null());
+        assert_eq!(
+            unsafe { dbspec_profile_query(profile, c"nope".as_ptr(), &mut query) },
+            DbspecStatus::NotFound
+        );
+        assert_eq!(
+            unsafe { dbspec_profile_query(profile, c"q".as_ptr(), &mut query) },
+            DbspecStatus::Ok
+        );
+
+        let params = [DbspecParam {
+            name: c"t".as_ptr(),
+            value: c"a`b".as_ptr(),
+        }];
+        let mut bound = ptr::null_mut();
+        assert_eq!(
+            unsafe {
+                dbspec_query_bind(
+                    query,
+                    params.as_ptr(),
+                    1,
+                    DbspecPlaceholderKind::Numbered,
+                    c"$".as_ptr(),
+                    &mut bound,
+                )
+            },
+            DbspecStatus::Ok
+        );
+        let text = |p: *const c_char| unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_owned();
+        assert_eq!(
+            text(unsafe { dbspec_bound_query_sql(bound) }),
+            "SHOW `a``b` $1, $1"
+        );
+        assert_eq!(unsafe { dbspec_bound_query_param_count(bound) }, 1);
+        assert_eq!(
+            text(unsafe { dbspec_bound_query_param_name(bound, 0) }),
+            "t"
+        );
+        assert!(unsafe { dbspec_bound_query_param_name(bound, 1) }.is_null());
+        unsafe { dbspec_bound_query_free(bound) };
+        assert_eq!(
+            unsafe {
+                dbspec_query_bind(
+                    query,
+                    ptr::null(),
+                    0,
+                    DbspecPlaceholderKind::Positional,
+                    c"?".as_ptr(),
+                    &mut bound,
+                )
+            },
+            DbspecStatus::InvalidValue
+        );
+        assert!(bound.is_null());
+
+        let columns = [c"Extra".as_ptr(), c"Key".as_ptr(), c"Name".as_ptr()];
+        let cells = [
+            ptr::null(),
+            c"PRI".as_ptr(),
+            c"id".as_ptr(),
+            c"e".as_ptr(),
+            c"".as_ptr(),
+            c"v".as_ptr(),
+        ];
+        let mut rows = ptr::null_mut();
+        assert_eq!(
+            unsafe {
+                dbspec_query_transform(
+                    query,
+                    params.as_ptr(),
+                    1,
+                    columns.as_ptr(),
+                    3,
+                    cells.as_ptr(),
+                    2,
+                    &mut rows,
+                )
+            },
+            DbspecStatus::Ok
+        );
+        assert_eq!(unsafe { dbspec_rows_len(rows) }, 2);
+        assert_eq!(unsafe { dbspec_rows_column_count(rows) }, 3);
+        assert_eq!(text(unsafe { dbspec_rows_column_name(rows, 2) }), "x");
+        let mut cell = unsafe { std::mem::zeroed::<DbspecCell>() };
+        assert_eq!(
+            unsafe { dbspec_rows_get(rows, 0, 1, &mut cell) },
+            DbspecStatus::Ok
+        );
+        assert_eq!((cell.kind, cell.boolean), (DbspecCellKind::Boolean, true));
+        assert_eq!(
+            unsafe { dbspec_rows_get(rows, 0, 2, &mut cell) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(cell.kind, DbspecCellKind::Null);
+        assert_eq!(
+            unsafe { dbspec_rows_get(rows, 1, 0, &mut cell) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(
+            (cell.kind, text(cell.text)),
+            (DbspecCellKind::Text, "v".to_owned())
+        );
+        assert_eq!(
+            unsafe { dbspec_rows_get(rows, 2, 0, &mut cell) },
+            DbspecStatus::InvalidArgument
+        );
+        unsafe { dbspec_rows_free(rows) };
+
+        let mut json = ptr::null_mut();
+        assert_eq!(
+            unsafe {
+                dbspec_query_transform_json(
+                    query,
+                    ptr::null(),
+                    0,
+                    c"[{\"Name\": \"a\", \"Key\": null, \"Extra\": \"z\"}]".as_ptr(),
+                    &mut json,
+                )
+            },
+            DbspecStatus::Ok
+        );
+        assert_eq!(text(json), r#"[{"k":false,"n":"a","x":"z"}]"#);
+        unsafe { dbspec_string_free(json) };
+        assert_eq!(
+            unsafe { dbspec_query_info_json(query, &mut json) },
+            DbspecStatus::Ok
+        );
+        assert!(text(json).contains(r#""extra_columns":["x"]"#));
+        unsafe { dbspec_string_free(json) };
+
+        unsafe { dbspec_query_free(query) };
+        assert_eq!(
+            unsafe { dbspec_profile_quote_string(profile, c"it's".as_ptr(), &mut json) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(text(json), "'it''s'");
+        unsafe { dbspec_string_free(json) };
+        assert_eq!(
+            unsafe { dbspec_profile_quote_identifier(profile, c"a`b".as_ptr(), &mut json) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(text(json), "`a``b`");
+        unsafe { dbspec_string_free(json) };
+        unsafe { dbspec_profile_free(profile) };
+        unsafe { dbspec_profile_free(old) };
     }
 }

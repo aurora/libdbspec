@@ -20,6 +20,11 @@ pub enum DbspecStatus {
     UnsupportedFormat = 4,
     /// An id (engine, protocol, ...) does not exist in the bundle.
     NotFound = 5,
+    /// The query has no variant for this engine and version (a gap, or the engine lacks the feature).
+    NoVariant = 6,
+    /// A value does not fit: it cannot be quoted in this dialect, a parameter is missing or has the wrong type,
+    /// or a raw row does not fit the variant's transform.
+    InvalidValue = 7,
     /// A bug in the library: a Rust panic was caught at the boundary.
     Internal = 99,
 }
@@ -32,6 +37,8 @@ pub enum Error {
     Parse(String),
     UnsupportedFormat { found: Option<u64> },
     NotFound(String),
+    NoVariant(String),
+    InvalidValue(String),
     Internal(String),
 }
 
@@ -43,6 +50,8 @@ impl Error {
             Error::Parse(_) => DbspecStatus::Parse,
             Error::UnsupportedFormat { .. } => DbspecStatus::UnsupportedFormat,
             Error::NotFound(_) => DbspecStatus::NotFound,
+            Error::NoVariant(_) => DbspecStatus::NoVariant,
+            Error::InvalidValue(_) => DbspecStatus::InvalidValue,
             Error::Internal(_) => DbspecStatus::Internal,
         }
     }
@@ -63,6 +72,8 @@ impl fmt::Display for Error {
                 write!(f, "bundle has no numeric format_version")
             }
             Error::NotFound(what) => write!(f, "{what} is not in the bundle"),
+            Error::NoVariant(what) => write!(f, "no variant: {what}"),
+            Error::InvalidValue(msg) => write!(f, "invalid value: {msg}"),
             Error::Internal(msg) => write!(f, "internal error: {msg}"),
         }
     }

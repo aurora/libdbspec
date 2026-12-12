@@ -8,9 +8,10 @@ It holds no database facts of its own; a new engine or version is a change to da
 Status: early. The ABI is `0.x` and not stable yet. What exists: loading the bundle (format version
 check), the ABI basics (status codes, per-thread error messages, string ownership, no panics across the
 boundary), engine detection, and per server a profile with capability and keyword lookup, a lexer and a
-statement splitter: slice 1 of
-[ADR-0001](docs/adr/0001-rust-library-with-c-abi-over-the-database-specs-bundle.md) is complete. Next: queries and
-operations (slice 2).
+statement splitter (slice 1 of
+[ADR-0001](docs/adr/0001-rust-library-with-c-abi-over-the-database-specs-bundle.md)), and of slice 2 the query
+contracts: the SQL variant, inline parameters, placeholders in the driver's style, transforms, quoting. Next:
+operation templates.
 
 ## Using it from C (or Pascal, .NET, ...)
 
@@ -107,13 +108,43 @@ Input must be UTF-8. JSON forms: `dbspec_profile_tokens_json`, `dbspec_profile_s
 `GO`) come from the bundle: database-specs' README, "Lexing and splitting";
 [ADR-0002](docs/adr/0002-lexer-from-a-machine-readable-lexical-spec.md).
 
+### Queries
+
+A query contract (`introspection.list-columns`, ...) returns the same columns on every engine. The library picks
+the variant for the profile, quotes the inline parameters (names that cannot be placeholders: `DESCRIBE {{table}}`),
+writes the placeholders in the driver's style and, where an engine has no catalog (Manticore: `DESCRIBE`), turns the
+raw rows the caller fetched into the contract's:
+
+```c
+DbspecQuery *q = NULL;                      /* DBSPEC_STATUS_NO_VARIANT: a gap, or no such feature */
+dbspec_profile_query(profile, "introspection.list-columns", &q);
+
+DbspecParam params[] = {{"schema", "shop"}, {"table", "orders"}};
+DbspecBoundQuery *b = NULL;                 /* libpq: NUMBERED "$"; libmariadb: POSITIONAL "?" */
+dbspec_query_bind(q, params, 2, DBSPEC_PLACEHOLDER_KIND_NUMBERED, "$", &b);
+run(conn, dbspec_bound_query_sql(b));       /* values for dbspec_bound_query_param_name(b, i), i < _count */
+dbspec_bound_query_free(b);
+
+/* dbspec_query_info_json: parameters, columns, whether the variant has a transform */
+DbspecRows *rows = NULL;                    /* raw cells row by row, as text; NULL is SQL NULL */
+dbspec_query_transform(q, params, 2, raw_columns, ncols, raw_cells, nrows, &rows);
+/* dbspec_rows_len / _column_count / _column_name / _get (NULL, TEXT, INTEGER, BOOLEAN) / _free */
+dbspec_query_free(q);
+```
+
+`dbspec_profile_quote_identifier` / `dbspec_profile_quote_string` quote for the profile's dialect and session
+settings and fail with `DBSPEC_STATUS_INVALID_VALUE` rather than change a value the dialect cannot write. JSON forms:
+`dbspec_query_render_json`, `dbspec_query_transform_json` (the format of `dbspecs show query --param --rows`). The
+rules: database-specs' README, "Queries and templates".
+
 ### Conventions
 
 - [`include/dbspec.h`](include/dbspec.h) is generated from `src/ffi.rs` by cbindgen and checked in.
 - Builds: `libdbspec.so` / `dbspec.dll` / `libdbspec.dylib` (cdylib) and `libdbspec.a` (staticlib).
 - Strings are UTF-8. Strings the library returns through `char **out` are freed with `dbspec_string_free`.
 - Every fallible function returns a `DbspecStatus`; `dbspec_last_error()` has the message for this thread.
-- `DbspecSpecs`, `DbspecProfile` and the token / unit lists are immutable and may be shared between threads.
+- `DbspecSpecs`, `DbspecProfile`, `DbspecQuery` and the lists, bound queries and rows the library returns are
+  immutable and may be shared between threads.
 - Offsets into SQL input are byte offsets into its UTF-8.
 
 ## Development
@@ -129,6 +160,7 @@ DBSPEC_UPDATE_HEADER=1 cargo test --test header   # regenerate include/dbspec.h 
 scripts/update-detection-fixtures.py ../database-specs   # detection cases from real servers (after dbspecs test)
 scripts/update-profile-fixtures.py ../database-specs     # capability / keyword answers of dbspecs show
 scripts/update-lexer-fixtures.py ../database-specs       # tokens / statements of dbspecs show tokens / split
+scripts/update-query-fixtures.py ../database-specs       # queries, placeholders, transforms, quoting (reference)
 cargo build --release --target x86_64-pc-windows-gnu   # Win64 (needs MinGW-w64)
 ```
 

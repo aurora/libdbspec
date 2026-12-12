@@ -10,12 +10,18 @@ pub mod ffi;
 mod lexer;
 mod lexical;
 mod profile;
+mod query;
 mod specs;
+mod template;
 mod version;
 
 pub use detect::{Detected, DetectionQuery};
 pub use error::{DbspecStatus, Error, Result};
 pub use lexer::{Token, TokenKind, Unit, UnitKind};
 pub use profile::{CapabilityStatus, KeywordStatus, Keywords, Profile, Support};
+pub use query::{
+    Cell, Placeholder, PlaceholderStyle, QueryParameter, QueryVariant, RenderedQuery, ResultColumn,
+    ValueType,
+};
 pub use specs::{SUPPORTED_FORMAT_VERSIONS, Specs};
 pub use version::Version;

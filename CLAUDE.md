@@ -14,6 +14,7 @@ DBSPEC_UPDATE_HEADER=1 cargo test --test header  # regenerate include/dbspec.h
 scripts/update-detection-fixtures.py ../database-specs  # tests/fixtures/detection.json from dbspecs test results
 scripts/update-profile-fixtures.py ../database-specs    # tests/fixtures/profiles.json from dbspecs show
 scripts/update-lexer-fixtures.py ../database-specs      # tests/fixtures/lexer.json from dbspecs show tokens / split
+scripts/update-query-fixtures.py ../database-specs      # tests/fixtures/queries.json from dbspecs show query / specs.py
 ```
 
 ## Rules
@@ -31,7 +32,7 @@ scripts/update-lexer-fixtures.py ../database-specs      # tests/fixtures/lexer.j
   freed with `dbspec_string_free`. Status values and existing signatures never change; new functions bump
   `DBSPEC_ABI_VERSION_MINOR`. Regenerate and commit `include/dbspec.h` with every ABI change.
 - **Conformance data is generated, never written by hand.** `tests/fixtures/detection.json` comes from
-  database-specs' `dist/verification` (what real servers answered in `dbspecs test`), `profiles.json` and
-  `lexer.json` from its resolver and reference lexer (`dbspecs show`). A new engine, target, resolution or lexing
-  rule there means: regenerate them here.
+  database-specs' `dist/verification` (what real servers answered in `dbspecs test`), `profiles.json`,
+  `lexer.json` and `queries.json` from its resolver, reference lexer and query reference (`dbspecs show`,
+  `specs.py`). A new engine, target, query, resolution, lexing or quoting rule there means: regenerate them here.
 - Capabilities are four-valued (supported / partial / unsupported / unknown), never a boolean.

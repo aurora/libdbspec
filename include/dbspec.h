@@ -15,7 +15,7 @@
 #define DBSPEC_ABI_VERSION_MAJOR 0
 
 // Minor version of the C ABI. Grows when functions are added within one major version.
-#define DBSPEC_ABI_VERSION_MINOR 4
+#define DBSPEC_ABI_VERSION_MINOR 5
 
 // Status code returned by every fallible C function. `0` is success.
 //
@@ -37,6 +37,11 @@ enum DbspecStatus
   DBSPEC_STATUS_UNSUPPORTED_FORMAT = 4,
   // An id (engine, protocol, ...) does not exist in the bundle.
   DBSPEC_STATUS_NOT_FOUND = 5,
+  // The query has no variant for this engine and version (a gap, or the engine lacks the feature).
+  DBSPEC_STATUS_NO_VARIANT = 6,
+  // A value does not fit: it cannot be quoted in this dialect, a parameter is missing or has the wrong type,
+  // or a raw row does not fit the variant's transform.
+  DBSPEC_STATUS_INVALID_VALUE = 7,
   // A bug in the library: a Rust panic was caught at the boundary.
   DBSPEC_STATUS_INTERNAL = 99,
 };
@@ -146,9 +151,37 @@ typedef int32_t DbspecUnitKind;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
+// How a driver writes placeholders (`dbspec_query_bind`).
+typedef enum DbspecPlaceholderKind {
+  // The text alone (`?`); values in order of occurrence, a name used twice twice.
+  DBSPEC_PLACEHOLDER_KIND_POSITIONAL = 0,
+  // The text and a number (`$1`); names numbered in order of first occurrence.
+  DBSPEC_PLACEHOLDER_KIND_NUMBERED = 1,
+  // The text and the name (`:name`, `@name`).
+  DBSPEC_PLACEHOLDER_KIND_NAMED = 2,
+} DbspecPlaceholderKind;
+
+// Kind of a transformed cell.
+typedef enum DbspecCellKind {
+  DBSPEC_CELL_KIND_NULL = 0,
+  DBSPEC_CELL_KIND_TEXT = 1,
+  DBSPEC_CELL_KIND_INTEGER = 2,
+  DBSPEC_CELL_KIND_BOOLEAN = 3,
+} DbspecCellKind;
+
+// The SQL in a driver's placeholder style and the parameter names in the order the driver takes the values.
+typedef struct DbspecBoundQuery DbspecBoundQuery;
+
 // One server: an engine and a version (`dbspec_profile_new`). Immutable; it keeps the bundle it was
 // created from alive, so it stays valid after `dbspec_specs_free`. Use one per connection.
 typedef struct DbspecProfile DbspecProfile;
+
+// A query for one server: the contract and its variant (`dbspec_profile_query`). Immutable; keeps the bundle
+// alive.
+typedef struct DbspecQuery DbspecQuery;
+
+// Transformed rows: the contract's columns, then the variant's extra columns.
+typedef struct DbspecRows DbspecRows;
 
 // A loaded bundle. Immutable; one handle may be used from several threads at the same time.
 typedef struct DbspecSpecs DbspecSpecs;
@@ -201,6 +234,21 @@ typedef struct DbspecUnit {
   bool has_repeat;
   uint64_t repeat;
 } DbspecUnit;
+
+// A query parameter, as text (read per the parameter's type: integers in decimal, booleans `1`/`0`).
+typedef struct DbspecParam {
+  const char *name;
+  const char *value;
+} DbspecParam;
+
+// A cell of transformed rows. `text` is set for `TEXT` (valid until the rows are freed), `integer` for
+// `INTEGER`, `boolean` for `BOOLEAN`.
+typedef struct DbspecCell {
+  enum DbspecCellKind kind;
+  const char *text;
+  int64_t integer;
+  bool boolean;
+} DbspecCell;
 
 #ifdef __cplusplus
 extern "C" {
@@ -467,6 +515,180 @@ DbspecStatus dbspec_profile_split_json(const struct DbspecProfile *profile,
                                        const char *sql,
                                        size_t len,
                                        char **out);
+
+// `name` as a quoted identifier of this server's dialect and session settings (database-specs README,
+// "Queries and templates"). Fails with `INVALID_VALUE` where the dialect cannot write it.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `name` NULL or a NUL-terminated string; `out` NULL or valid for
+// writes.
+DbspecStatus dbspec_profile_quote_identifier(const struct DbspecProfile *profile,
+                                             const char *name,
+                                             char **out);
+
+// `value` as a string literal of this server's dialect, with the escapes of its session settings
+// (`NO_BACKSLASH_ESCAPES`, `standard_conforming_strings`). Fails with `INVALID_VALUE` where the dialect cannot
+// write it.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// As `dbspec_profile_quote_identifier`.
+DbspecStatus dbspec_profile_quote_string(const struct DbspecProfile *profile,
+                                         const char *value,
+                                         char **out);
+
+// The query `id` for this server. Fails with `NOT_FOUND` for an id that is not in the bundle and `NO_VARIANT`
+// when no variant applies (a gap, or the engine lacks the feature).
+//
+// On success `*out` receives a handle to free with `dbspec_query_free`; on failure it is set to NULL.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `id` NULL or a NUL-terminated string; `out` NULL or valid for
+// writes.
+DbspecStatus dbspec_profile_query(const struct DbspecProfile *profile,
+                                  const char *id,
+                                  struct DbspecQuery **out);
+
+// Frees a query handle. NULL is ignored.
+//
+// # Safety
+// `query` must be NULL or a handle from `dbspec_profile_query` that has not been freed.
+void dbspec_query_free(struct DbspecQuery *query);
+
+// The query as JSON: `{"id", "title", "parameters": [{"name", "type"}], "columns": [{"name", "type",
+// "nullable", "enum"?}], "extra_columns": [name], "inline_parameters": [name], "transform": bool, "sql"}`
+// (`sql` as in the bundle, with `{{name}}` and `:name`).
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// `query` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_query_info_json(const struct DbspecQuery *query,
+                                    char **out);
+
+// The SQL with the inline parameters quoted and substituted and the placeholders in the driver's style
+// (`kind` with `text`: `POSITIONAL` + `"?"`, `NUMBERED` + `"$"`, `NAMED` + `":"`). Only the inline parameters
+// are needed; `INVALID_VALUE` when one is missing or cannot be quoted in this dialect.
+//
+// On success `*out` receives a handle to free with `dbspec_bound_query_free`; on failure it is set to NULL.
+//
+// # Safety
+// `query` must be NULL or a live handle; `params` NULL (with `count` 0) or `count` readable parameters;
+// `text` NULL or a NUL-terminated string; `out` NULL or valid for writes.
+DbspecStatus dbspec_query_bind(const struct DbspecQuery *query,
+                               const struct DbspecParam *params,
+                               size_t count,
+                               enum DbspecPlaceholderKind kind,
+                               const char *text,
+                               struct DbspecBoundQuery **out);
+
+// The bound SQL; valid until the handle is freed. NULL for a NULL handle.
+//
+// # Safety
+// `bound` must be NULL or a live handle.
+const char *dbspec_bound_query_sql(const struct DbspecBoundQuery *bound);
+
+// How many values the driver takes (0 for a NULL handle).
+//
+// # Safety
+// `bound` must be NULL or a live handle.
+size_t dbspec_bound_query_param_count(const struct DbspecBoundQuery *bound);
+
+// The parameter name of value number `index` (from 0); valid until the handle is freed. NULL for a NULL
+// handle or an index out of range.
+//
+// # Safety
+// `bound` must be NULL or a live handle.
+const char *dbspec_bound_query_param_name(const struct DbspecBoundQuery *bound,
+                                          size_t index);
+
+// Frees a bound query. NULL is ignored.
+//
+// # Safety
+// `bound` must be NULL or a handle from `dbspec_query_bind` that has not been freed.
+void dbspec_bound_query_free(struct DbspecBoundQuery *bound);
+
+// The SQL with inline parameters and its placeholders as JSON, like `rendered` in `dbspecs show query ...
+// --param --json`: `{"sql", "placeholders": [{"name", "start", "end"}]}`, offsets in bytes.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// As `dbspec_query_bind`.
+DbspecStatus dbspec_query_render_json(const struct DbspecQuery *query,
+                                      const struct DbspecParam *params,
+                                      size_t count,
+                                      char **out);
+
+// Runs the variant's transform on raw rows: `columns` names the `column_count` raw columns, `cells` holds
+// `row_count * column_count` values row by row (text as the client read it, NULL for SQL NULL). Fails with
+// `INVALID_ARGUMENT` for a variant without a transform (its SQL returns the contract's columns) and
+// `INVALID_VALUE` for a row that does not fit.
+//
+// On success `*out` receives rows to free with `dbspec_rows_free`; on failure it is set to NULL.
+//
+// # Safety
+// `query` must be NULL or a live handle; `params` as in `dbspec_query_bind`; `columns` `column_count`
+// NUL-terminated strings; `cells` `row_count * column_count` pointers, each NULL or a NUL-terminated string;
+// `out` NULL or valid for writes.
+DbspecStatus dbspec_query_transform(const struct DbspecQuery *query,
+                                    const struct DbspecParam *params,
+                                    size_t param_count,
+                                    const char *const *columns,
+                                    size_t column_count,
+                                    const char *const *cells,
+                                    size_t row_count,
+                                    struct DbspecRows **out);
+
+// Number of columns of transformed rows (0 for NULL).
+//
+// # Safety
+// `rows` must be NULL or live rows.
+size_t dbspec_rows_column_count(const struct DbspecRows *rows);
+
+// Name of column `index` (from 0); valid until the rows are freed. NULL for NULL or out of range.
+//
+// # Safety
+// `rows` must be NULL or live rows.
+const char *dbspec_rows_column_name(const struct DbspecRows *rows, size_t index);
+
+// Number of rows (0 for NULL).
+//
+// # Safety
+// `rows` must be NULL or live rows.
+size_t dbspec_rows_len(const struct DbspecRows *rows);
+
+// The cell at `row`, `column` (from 0), copied to `*out`; its text stays valid until the rows are freed.
+//
+// # Safety
+// `rows` must be NULL or live rows; `out` NULL or valid for writes.
+DbspecStatus dbspec_rows_get(const struct DbspecRows *rows,
+                             size_t row,
+                             size_t column,
+                             struct DbspecCell *out);
+
+// Frees transformed rows. NULL is ignored.
+//
+// # Safety
+// `rows` must be NULL or rows from `dbspec_query_transform` that have not been freed.
+void dbspec_rows_free(struct DbspecRows *rows);
+
+// `dbspec_query_transform` with JSON, like `rows` in `dbspecs show query ... --rows --json`: raw rows
+// `[{"column": "text" | null, ...}]` in, `[{"name": value, ...}]` out.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// `query` must be NULL or a live handle; `params` as in `dbspec_query_bind`; `raw_rows` NULL or a
+// NUL-terminated string; `out` NULL or valid for writes.
+DbspecStatus dbspec_query_transform_json(const struct DbspecQuery *query,
+                                         const struct DbspecParam *params,
+                                         size_t count,
+                                         const char *raw_rows,
+                                         char **out);
 
 #ifdef __cplusplus
 }  // extern "C"

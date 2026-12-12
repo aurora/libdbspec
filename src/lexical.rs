@@ -77,6 +77,23 @@ pub(crate) struct Quote {
     pub(crate) continuation: bool,
 }
 
+impl Quote {
+    /// Whether an escape of this kind applies under the session settings.
+    pub(crate) fn escape(&self, kind: EscapeKind, settings: &BTreeMap<String, String>) -> bool {
+        self.escapes
+            .iter()
+            .any(|e| e.kind == kind && e.when.as_ref().is_none_or(|c| c.holds(settings)))
+    }
+
+    /// No prefix, prefix pattern or tag, and applies to the server and session.
+    fn plain(&self, version: Version, settings: &BTreeMap<String, String>) -> bool {
+        self.prefix.is_none()
+            && self.prefix_pattern.is_none()
+            && self.tag.is_none()
+            && self.applies.to(version, settings)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommentKind {
     Line,
@@ -136,9 +153,12 @@ pub(crate) struct Block {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Lexical {
+    pub(crate) id: String,
     /// Anchored.
     pub(crate) word: Option<Regex>,
     pub(crate) identifiers: Vec<Quote>,
+    /// `identifiers.preferred_quote`: the `open` of the quote a client writes.
+    pub(crate) preferred_quote: Option<String>,
     pub(crate) strings: Vec<Quote>,
     pub(crate) comments: Vec<Comment>,
     pub(crate) numbers: Vec<Pattern>,
@@ -228,6 +248,7 @@ struct PatternDoc {
 struct IdentifiersDoc {
     quotes: Vec<QuoteDoc>,
     word_pattern: Option<String>,
+    preferred_quote: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -409,6 +430,76 @@ fn command(doc: Option<CommandDoc>) -> Option<ClientCommand> {
 }
 
 impl Lexical {
+    /// An identifier in the preferred quote (README, "Queries and templates").
+    pub(crate) fn quote_identifier(
+        &self,
+        name: &str,
+        version: Version,
+        settings: &BTreeMap<String, String>,
+    ) -> Result<String> {
+        let quote = self
+            .identifiers
+            .iter()
+            .find(|q| Some(&q.open) == self.preferred_quote.as_ref() && q.plain(version, settings))
+            .ok_or_else(|| {
+                Error::InvalidValue(format!(
+                    "lexical spec {}: no applicable preferred identifier quote",
+                    self.id
+                ))
+            })?;
+        let close = &quote.close;
+        let name = if name.contains(close.as_str()) {
+            if !quote.escape(EscapeKind::Double, settings) {
+                return Err(Error::InvalidValue(format!(
+                    "lexical spec {}: {close:?} cannot be written in a quoted identifier",
+                    self.id
+                )));
+            }
+            name.replace(close.as_str(), &format!("{close}{close}"))
+        } else {
+            name.to_owned()
+        };
+        Ok(format!("{}{name}{close}", quote.open))
+    }
+
+    /// A string literal with the plain single-quote rule (README, "Queries and templates").
+    pub(crate) fn quote_string(
+        &self,
+        value: &str,
+        version: Version,
+        settings: &BTreeMap<String, String>,
+    ) -> Result<String> {
+        let quote = self
+            .strings
+            .iter()
+            .find(|q| {
+                q.kind.as_deref() == Some("string") && q.open == "'" && q.plain(version, settings)
+            })
+            .ok_or_else(|| {
+                Error::InvalidValue(format!(
+                    "lexical spec {}: no applicable plain string literal rule",
+                    self.id
+                ))
+            })?;
+        let backslash = quote.escape(EscapeKind::Backslash, settings);
+        let mut value = if backslash {
+            value.replace('\\', "\\\\")
+        } else {
+            value.to_owned()
+        };
+        if quote.escape(EscapeKind::Double, settings) {
+            value = value.replace('\'', "''");
+        } else if backslash {
+            value = value.replace('\'', "\\'");
+        } else if value.contains('\'') {
+            return Err(Error::InvalidValue(format!(
+                "lexical spec {}: ' cannot be written in a string literal",
+                self.id
+            )));
+        }
+        Ok(format!("'{value}'"))
+    }
+
     pub(crate) fn from_doc(id: &str, doc: LexicalDoc) -> Result<Self> {
         let at = |what: &str| format!("lexical.{id}.{what}");
         let identifiers = doc
@@ -483,6 +574,8 @@ impl Lexical {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Lexical {
+            id: id.to_owned(),
+            preferred_quote: doc.identifiers.preferred_quote.clone(),
             word: doc
                 .identifiers
                 .word_pattern
