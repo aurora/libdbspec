@@ -9,9 +9,9 @@ Status: early. The ABI is `0.x` and not stable yet. What exists: loading the bun
 check), the ABI basics (status codes, per-thread error messages, string ownership, no panics across the
 boundary), engine detection, and per server a profile with capability and keyword lookup, a lexer and a
 statement splitter (slice 1 of
-[ADR-0001](docs/adr/0001-rust-library-with-c-abi-over-the-database-specs-bundle.md)), and of slice 2 the query
-contracts: the SQL variant, inline parameters, placeholders in the driver's style, transforms, quoting. Next:
-operation templates.
+[ADR-0001](docs/adr/0001-rust-library-with-c-abi-over-the-database-specs-bundle.md)), and slice 2: query
+contracts (the SQL variant, inline parameters, placeholders in the driver's style, transforms, quoting) and client
+operations (statements rendered from the operation templates).
 
 ## Using it from C (or Pascal, .NET, ...)
 
@@ -137,13 +137,39 @@ settings and fail with `DBSPEC_STATUS_INVALID_VALUE` rather than change a value 
 `dbspec_query_render_json`, `dbspec_query_transform_json` (the format of `dbspecs show query --param --rows`). The
 rules: database-specs' README, "Queries and templates".
 
+### Operations
+
+An operation (`ddl.add-column`, `session.cancel-query`, ...) is SQL the client generates. The library picks the
+implementation for the profile and renders its statements: names and strings quoted for the dialect, optional parts
+kept or dropped per parameter. Send the statements in order, each on its own:
+
+```c
+DbspecOperation *op = NULL;                 /* DBSPEC_STATUS_NO_VARIANT: not available for this server */
+dbspec_profile_operation(profile, "ddl.add-column", &op);
+
+DbspecParam params[] = {{"table", "shop.orders"}, {"column", "note"}, {"column_definition", "TEXT"}};
+DbspecStatementList *sql = NULL;            /* booleans "true" / "false"; "" is not set */
+if (dbspec_operation_render(op, params, 3, &sql) == DBSPEC_STATUS_OK)
+    for (size_t i = 0; i < dbspec_statement_list_len(sql); i++)
+        run(conn, dbspec_statement_list_get(sql, i));
+dbspec_statement_list_free(sql);
+dbspec_operation_free(op);
+```
+
+`dbspec_operation_method` tells a `PROTOCOL` implementation (a client library call such as `mysql_stmt_prepare`,
+no SQL: rendering fails with `DBSPEC_STATUS_INVALID_ARGUMENT`) from `TEMPLATE` and `EMULATED` (several statements,
+e.g. a table rebuild). `dbspec_operation_status` is `SUPPORTED` or `PARTIAL`; `dbspec_operation_info_json` has the
+parameters, `requires`, `result_column` (where DDL text comes back), `transactional`, the caveats and the protocol
+call. JSON form: `dbspec_operation_render_json` (the format of `dbspecs show operation --param`). The rules:
+database-specs' README, "Queries and templates", "Operations".
+
 ### Conventions
 
 - [`include/dbspec.h`](include/dbspec.h) is generated from `src/ffi.rs` by cbindgen and checked in.
 - Builds: `libdbspec.so` / `dbspec.dll` / `libdbspec.dylib` (cdylib) and `libdbspec.a` (staticlib).
 - Strings are UTF-8. Strings the library returns through `char **out` are freed with `dbspec_string_free`.
 - Every fallible function returns a `DbspecStatus`; `dbspec_last_error()` has the message for this thread.
-- `DbspecSpecs`, `DbspecProfile`, `DbspecQuery` and the lists, bound queries and rows the library returns are
+- `DbspecSpecs`, `DbspecProfile`, `DbspecQuery`, `DbspecOperation` and the lists, bound queries and rows the library returns are
   immutable and may be shared between threads.
 - Offsets into SQL input are byte offsets into its UTF-8.
 
@@ -161,6 +187,7 @@ scripts/update-detection-fixtures.py ../database-specs   # detection cases from 
 scripts/update-profile-fixtures.py ../database-specs     # capability / keyword answers of dbspecs show
 scripts/update-lexer-fixtures.py ../database-specs       # tokens / statements of dbspecs show tokens / split
 scripts/update-query-fixtures.py ../database-specs       # queries, placeholders, transforms, quoting (reference)
+scripts/update-operation-fixtures.py ../database-specs   # rendered operation statements of dbspecs show operation
 cargo build --release --target x86_64-pc-windows-gnu   # Win64 (needs MinGW-w64)
 ```
 

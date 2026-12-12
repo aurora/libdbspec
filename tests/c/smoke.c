@@ -137,6 +137,29 @@ int main(int argc, char **argv) {
     CHECK(dbspec_profile_quote_identifier(profile, "a`b", &quoted) == DBSPEC_STATUS_OK);
     CHECK(strcmp(quoted, "`a``b`") == 0);
     dbspec_string_free(quoted);
+
+    /* An operation: statements rendered from the template, names quoted, optional parts per parameter. */
+    DbspecOperation *add_column = NULL;
+    CHECK(dbspec_profile_operation(profile, "ddl.add-column", &add_column) == DBSPEC_STATUS_OK);
+    DbspecParam add_params[] = {
+        {"table", "db.t"}, {"column", "a`b"}, {"column_definition", "INT NOT NULL"}, {"after", "id"}};
+    DbspecStatementList *statements = NULL;
+    CHECK(dbspec_operation_render(add_column, add_params, 4, &statements) == DBSPEC_STATUS_OK);
+    CHECK(dbspec_statement_list_len(statements) == 1);
+    CHECK(strcmp(dbspec_statement_list_get(statements, 0),
+                 "ALTER TABLE `db`.`t` ADD COLUMN `a``b` INT NOT NULL AFTER `id`") == 0);
+    printf("operation: %s\n", dbspec_statement_list_get(statements, 0));
+    dbspec_statement_list_free(statements);
+    statements = (DbspecStatementList *)1;
+    CHECK(dbspec_operation_render(add_column, add_params, 2, &statements) == DBSPEC_STATUS_INVALID_VALUE);
+    CHECK(statements == NULL); /* column_definition is required */
+    dbspec_operation_free(add_column);
+    DbspecOperation *validate = NULL;
+    CHECK(dbspec_profile_operation(profile, "session.validate-syntax", &validate) == DBSPEC_STATUS_OK);
+    DbspecOperationMethod method = DBSPEC_OPERATION_METHOD_TEMPLATE;
+    CHECK(dbspec_operation_method(validate, &method) == DBSPEC_STATUS_OK);
+    CHECK(method == DBSPEC_OPERATION_METHOD_PROTOCOL); /* mysql_stmt_prepare */
+    dbspec_operation_free(validate);
     dbspec_profile_free(profile);
 
     /* Manticore has no catalog: DESCRIBE {{table}} and a transform of its raw rows. */

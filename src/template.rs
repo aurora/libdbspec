@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 use crate::lexical::Lexical;
 use crate::version::Version;
 
-/// How a template parameter is written into SQL.
+/// How a template parameter (of an operation, or a query's inline parameter) is written into SQL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Identifier,
@@ -35,6 +35,18 @@ impl Kind {
         })
     }
 
+    /// The name in the bundle.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Identifier => "identifier",
+            Kind::QualifiedIdentifier => "qualified-identifier",
+            Kind::StringLiteral => "string-literal",
+            Kind::Integer => "integer",
+            Kind::SqlFragment => "sql-fragment",
+            Kind::Boolean => "boolean",
+        }
+    }
+
     /// The value as SQL text for this kind.
     pub(crate) fn quote(
         self,
@@ -58,7 +70,6 @@ impl Kind {
 
 /// A template value after quoting.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Bool: operation templates (next step of slice 2)
 pub(crate) enum Value {
     Text(String),
     Bool(bool),

@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::lexical::{Lexical, LexicalDoc};
+use crate::operation::{Operation, OperationDoc};
 use crate::profile::Support;
 use crate::query::{Query, QueryDoc};
 use crate::version::{Range, Version, parse_components};
@@ -29,6 +30,7 @@ pub struct Specs {
     pub(crate) keywords: BTreeMap<String, Vec<KeywordList>>,
     /// Query contracts by id.
     pub(crate) queries: BTreeMap<String, Query>,
+    pub(crate) operations: BTreeMap<String, Operation>,
 }
 
 /// What the library keeps of an engine.
@@ -98,6 +100,8 @@ struct BundleDoc {
     lexical: BTreeMap<String, LexicalDoc>,
     #[serde(default)]
     queries: BTreeMap<String, QueryDoc>,
+    #[serde(default)]
+    operations: BTreeMap<String, OperationDoc>,
 }
 
 #[derive(Deserialize, Default)]
@@ -278,6 +282,11 @@ impl Specs {
             .into_iter()
             .map(|(id, q)| Ok((id.clone(), Query::from_doc(&id, q)?)))
             .collect::<Result<_>>()?;
+        let operations = doc
+            .operations
+            .into_iter()
+            .map(|(id, o)| Ok((id.clone(), Operation::from_doc(&id, o)?)))
+            .collect::<Result<_>>()?;
         Ok(Specs {
             format_version,
             engines,
@@ -286,6 +295,7 @@ impl Specs {
             lexicals,
             keywords,
             queries,
+            operations,
         })
     }
 
@@ -307,6 +317,11 @@ impl Specs {
     /// Ids of all query contracts in the bundle, sorted.
     pub fn query_ids(&self) -> Vec<&str> {
         self.queries.keys().map(String::as_str).collect()
+    }
+
+    /// Ids of all operations in the bundle, sorted.
+    pub fn operation_ids(&self) -> Vec<&str> {
+        self.operations.keys().map(String::as_str).collect()
     }
 
     /// Ids of all wire protocols in the bundle, sorted.

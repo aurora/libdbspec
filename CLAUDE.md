@@ -15,6 +15,7 @@ scripts/update-detection-fixtures.py ../database-specs  # tests/fixtures/detecti
 scripts/update-profile-fixtures.py ../database-specs    # tests/fixtures/profiles.json from dbspecs show
 scripts/update-lexer-fixtures.py ../database-specs      # tests/fixtures/lexer.json from dbspecs show tokens / split
 scripts/update-query-fixtures.py ../database-specs      # tests/fixtures/queries.json from dbspecs show query / specs.py
+scripts/update-operation-fixtures.py ../database-specs  # tests/fixtures/operations.json from dbspecs show operation
 ```
 
 ## Rules
@@ -33,6 +34,7 @@ scripts/update-query-fixtures.py ../database-specs      # tests/fixtures/queries
   `DBSPEC_ABI_VERSION_MINOR`. Regenerate and commit `include/dbspec.h` with every ABI change.
 - **Conformance data is generated, never written by hand.** `tests/fixtures/detection.json` comes from
   database-specs' `dist/verification` (what real servers answered in `dbspecs test`), `profiles.json`,
-  `lexer.json` and `queries.json` from its resolver, reference lexer and query reference (`dbspecs show`,
-  `specs.py`). A new engine, target, query, resolution, lexing or quoting rule there means: regenerate them here.
+  `lexer.json`, `queries.json` and `operations.json` from its resolver, reference lexer and query reference (`dbspecs show`,
+  `specs.py`). A new engine, target, query, operation, resolution, lexing, quoting or template rule there means: regenerate them
+  here.
 - Capabilities are four-valued (supported / partial / unsupported / unknown), never a boolean.

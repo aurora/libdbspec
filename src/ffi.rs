@@ -16,6 +16,7 @@ use std::sync::Arc;
 use crate::detect::DetectionQuery;
 use crate::error::{DbspecStatus, Error, Result};
 use crate::lexer::{Token, TokenKind, Unit, UnitKind};
+use crate::operation::{Method, OperationImpl};
 use crate::profile::{KeywordStatus, Profile, Support};
 use crate::query::{Cell, PlaceholderStyle, QueryVariant};
 use crate::specs::Specs;
@@ -24,7 +25,7 @@ use crate::version::Version;
 /// Major version of the C ABI. Changes only when the ABI breaks; `0` while the ABI is not stable yet.
 pub const DBSPEC_ABI_VERSION_MAJOR: u32 = 0;
 /// Minor version of the C ABI. Grows when functions are added within one major version.
-pub const DBSPEC_ABI_VERSION_MINOR: u32 = 5;
+pub const DBSPEC_ABI_VERSION_MINOR: u32 = 6;
 
 /// A loaded bundle. Immutable; one handle may be used from several threads at the same time.
 pub struct DbspecSpecs {
@@ -1133,7 +1134,8 @@ impl DbspecQuery {
     }
 }
 
-/// A query parameter, as text (read per the parameter's type: integers in decimal, booleans `1`/`0`).
+/// A query or operation parameter, as text (read per the parameter's type or kind: integers in decimal;
+/// booleans `1`/`0` for queries, `true`/`false` for operations).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct DbspecParam {
@@ -1642,6 +1644,268 @@ pub unsafe extern "C" fn dbspec_query_transform_json(
         // SAFETY: forwarded caller contract.
         let raw_rows = unsafe { str_arg(raw_rows, "raw_rows") }?;
         *out = into_c_string(query.with(|q| q.transform_json(&params, raw_rows))?)?;
+        Ok(())
+    })
+}
+
+// --- operations (database-specs README, "Queries and templates", "Operations") ---
+
+/// An operation for one server: the implementation that applies (`dbspec_profile_operation`). Immutable; keeps
+/// the bundle alive.
+pub struct DbspecOperation {
+    profile: DbspecProfile,
+    id: String,
+}
+
+impl DbspecOperation {
+    fn with<T>(&self, body: impl FnOnce(&OperationImpl<'_>) -> Result<T>) -> Result<T> {
+        let profile = self.profile.profile()?;
+        body(&profile.operation(&self.id)?)
+    }
+}
+
+/// How an operation's implementation is carried out.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbspecOperationMethod {
+    /// One rendered statement.
+    Template = 0,
+    /// Several rendered statements, e.g. a table rebuild.
+    Emulated = 1,
+    /// A client library call instead of SQL (`protocol_call` in `dbspec_operation_info_json`).
+    Protocol = 2,
+}
+
+impl From<Method> for DbspecOperationMethod {
+    fn from(m: Method) -> Self {
+        match m {
+            Method::Template => DbspecOperationMethod::Template,
+            Method::Emulated => DbspecOperationMethod::Emulated,
+            Method::Protocol => DbspecOperationMethod::Protocol,
+        }
+    }
+}
+
+/// Rendered statements, to send in order, each on its own (`dbspec_operation_render`).
+pub struct DbspecStatementList {
+    statements: Vec<CString>,
+}
+
+unsafe fn operation_arg<'a>(ptr: *const DbspecOperation) -> Result<&'a DbspecOperation> {
+    // SAFETY: a live handle per the caller's contract when non-NULL.
+    unsafe { ptr.as_ref() }.ok_or_else(|| Error::InvalidArgument("operation is NULL".to_owned()))
+}
+
+/// The operation `id` for this server. Fails with `NOT_FOUND` for an id that is not in the bundle and
+/// `NO_VARIANT` when no implementation applies or its status is unsupported / unknown.
+///
+/// On success `*out` receives a handle to free with `dbspec_operation_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `id` NULL or a NUL-terminated string; `out` NULL or valid for
+/// writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_operation(
+    profile: *const DbspecProfile,
+    id: *const c_char,
+    out: *mut *mut DbspecOperation,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let id = unsafe { str_arg(id, "id") }?;
+        profile.profile()?.operation(id)?;
+        *out = Box::into_raw(Box::new(DbspecOperation {
+            profile: DbspecProfile {
+                specs: Arc::clone(&profile.specs),
+                engine: profile.engine.clone(),
+                version: profile.version,
+                settings: profile.settings.clone(),
+            },
+            id: id.to_owned(),
+        }));
+        Ok(())
+    })
+}
+
+/// Frees an operation handle. NULL is ignored.
+///
+/// # Safety
+/// `operation` must be NULL or a handle from `dbspec_profile_operation` that has not been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_operation_free(operation: *mut DbspecOperation) {
+    if !operation.is_null() {
+        // SAFETY: allocated by `Box::into_raw`, per the caller's contract.
+        drop(unsafe { Box::from_raw(operation) });
+    }
+}
+
+/// The implementation's status: `SUPPORTED` or `PARTIAL` (others are not available). `*out` is `UNKNOWN` on
+/// failure.
+///
+/// # Safety
+/// `operation` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_operation_status(
+    operation: *const DbspecOperation,
+    out: *mut DbspecSupport,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = DbspecSupport::Unknown;
+        // SAFETY: forwarded caller contract.
+        let operation = unsafe { operation_arg(operation) }?;
+        *out = operation.with(|o| Ok(o.status()))?.into();
+        Ok(())
+    })
+}
+
+/// How the implementation is carried out. `*out` is `TEMPLATE` on failure.
+///
+/// # Safety
+/// `operation` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_operation_method(
+    operation: *const DbspecOperation,
+    out: *mut DbspecOperationMethod,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = DbspecOperationMethod::Template;
+        // SAFETY: forwarded caller contract.
+        let operation = unsafe { operation_arg(operation) }?;
+        *out = operation.with(|o| Ok(o.method()))?.into();
+        Ok(())
+    })
+}
+
+/// The operation as JSON: `{"id", "title", "description"?, "parameters": [{"name", "kind"}], "status",
+/// "method", "templates": [text], "protocol_call"?, "result_column"? (name or 1-based position),
+/// "requires": [name], "transactional"?, "caveats": [text], "notes": [text]}`.
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `operation` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_operation_info_json(
+    operation: *const DbspecOperation,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let operation = unsafe { operation_arg(operation) }?;
+        *out = into_c_string(operation.with(|o| Ok(o.info_json()))?)?;
+        Ok(())
+    })
+}
+
+/// Renders the statements to send in order, each on its own. Parameters are text: a boolean `true` or
+/// `false`, an integer `[+-]?[0-9]+`; empty means not set. Fails with `INVALID_VALUE` for an unknown name, a
+/// value its kind cannot take or quote, a required or used parameter that is not set, and `INVALID_ARGUMENT`
+/// for a protocol call (no SQL).
+///
+/// On success `*out` receives a list to free with `dbspec_statement_list_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `operation` must be NULL or a live handle; `params` NULL (with `count` 0) or `count` readable parameters;
+/// `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_operation_render(
+    operation: *const DbspecOperation,
+    params: *const DbspecParam,
+    count: usize,
+    out: *mut *mut DbspecStatementList,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let operation = unsafe { operation_arg(operation) }?;
+        // SAFETY: forwarded caller contract.
+        let params = unsafe { params_arg(params, count) }?;
+        let statements = operation.with(|o| o.render(&params))?;
+        *out = Box::into_raw(Box::new(DbspecStatementList {
+            statements: statements
+                .iter()
+                .map(|s| c_string(s))
+                .collect::<Result<_>>()?,
+        }));
+        Ok(())
+    })
+}
+
+/// Number of statements (0 for a NULL list).
+///
+/// # Safety
+/// `list` must be NULL or a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_statement_list_len(list: *const DbspecStatementList) -> usize {
+    // SAFETY: a live list per the caller's contract when non-NULL.
+    unsafe { list.as_ref() }.map_or(0, |l| l.statements.len())
+}
+
+/// Statement number `index` (from 0); valid until the list is freed. NULL for a NULL list or an index out of
+/// range.
+///
+/// # Safety
+/// `list` must be NULL or a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_statement_list_get(
+    list: *const DbspecStatementList,
+    index: usize,
+) -> *const c_char {
+    // SAFETY: a live list per the caller's contract when non-NULL.
+    unsafe { list.as_ref() }
+        .and_then(|l| l.statements.get(index))
+        .map_or(std::ptr::null(), |s| s.as_ptr())
+}
+
+/// Frees a statement list. NULL is ignored.
+///
+/// # Safety
+/// `list` must be NULL or a list from `dbspec_operation_render` that has not been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_statement_list_free(list: *mut DbspecStatementList) {
+    if !list.is_null() {
+        // SAFETY: allocated by `Box::into_raw`, per the caller's contract.
+        drop(unsafe { Box::from_raw(list) });
+    }
+}
+
+/// `dbspec_operation_render` as JSON, like `rendered` in `dbspecs show operation ... --param --json`:
+/// `{"statements": [sql]}`.
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// As `dbspec_operation_render`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_operation_render_json(
+    operation: *const DbspecOperation,
+    params: *const DbspecParam,
+    count: usize,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let operation = unsafe { operation_arg(operation) }?;
+        // SAFETY: forwarded caller contract.
+        let params = unsafe { params_arg(params, count) }?;
+        *out = into_c_string(operation.with(|o| o.render_json(&params))?)?;
         Ok(())
     })
 }
@@ -2208,5 +2472,130 @@ mod tests {
         unsafe { dbspec_string_free(json) };
         unsafe { dbspec_profile_free(profile) };
         unsafe { dbspec_profile_free(old) };
+    }
+
+    #[test]
+    fn operations_render() {
+        let (status, handle) = load(
+            r#"{"format_version": 3, "engines": {"e": {"name": "E", "lexical": "l"}},
+                "lexical": {"l": {
+                    "identifiers": {"quotes": [{"open": "`", "close": "`", "escape": ["double"]}],
+                                    "preferred_quote": "`", "word_pattern": "[a-z_]+"},
+                    "strings": [], "comments": [], "numbers": [], "statements": {"terminator": ";"}}},
+                "operations": {"o": {"id": "o", "title": "O",
+                    "parameters": [{"name": "t", "kind": "identifier"}, {"name": "c", "kind": "boolean"}],
+                    "implementations": {"e": [
+                        {"since": "2", "status": "partial", "method": "emulated",
+                         "steps": ["A {{t}}", "{{#c}}B{{/c}}", "C"]},
+                        {"since": "3", "status": "supported", "method": "protocol", "protocol_call": "p()"}]}}}}"#,
+        );
+        assert_eq!(status, DbspecStatus::Ok);
+        let new_profile = |major| {
+            let mut profile = ptr::null_mut();
+            assert_eq!(
+                unsafe { dbspec_profile_new(handle, c"e".as_ptr(), major, 0, 0, &mut profile) },
+                DbspecStatus::Ok
+            );
+            profile
+        };
+        let (old, profile, protocol) = (new_profile(1), new_profile(2), new_profile(3));
+        unsafe { dbspec_specs_free(handle) };
+
+        let mut op = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_profile_operation(old, c"o".as_ptr(), &mut op) },
+            DbspecStatus::NoVariant
+        );
+        assert!(op.is_null());
+        assert_eq!(
+            unsafe { dbspec_profile_operation(profile, c"nope".as_ptr(), &mut op) },
+            DbspecStatus::NotFound
+        );
+        assert_eq!(
+            unsafe { dbspec_profile_operation(profile, c"o".as_ptr(), &mut op) },
+            DbspecStatus::Ok
+        );
+        let mut support = DbspecSupport::Unknown;
+        assert_eq!(
+            unsafe { dbspec_operation_status(op, &mut support) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(support, DbspecSupport::Partial);
+        let mut method = DbspecOperationMethod::Template;
+        assert_eq!(
+            unsafe { dbspec_operation_method(op, &mut method) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(method, DbspecOperationMethod::Emulated);
+
+        let params = [
+            DbspecParam {
+                name: c"t".as_ptr(),
+                value: c"a`b".as_ptr(),
+            },
+            DbspecParam {
+                name: c"c".as_ptr(),
+                value: c"false".as_ptr(),
+            },
+        ];
+        let mut list = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_operation_render(op, params.as_ptr(), 2, &mut list) },
+            DbspecStatus::Ok
+        );
+        let texts: Vec<String> = (0..unsafe { dbspec_statement_list_len(list) })
+            .map(|i| {
+                let s = unsafe { CStr::from_ptr(dbspec_statement_list_get(list, i)) };
+                s.to_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(texts, ["A `a``b`", "C"]);
+        assert!(unsafe { dbspec_statement_list_get(list, 2) }.is_null());
+        unsafe { dbspec_statement_list_free(list) };
+
+        let mut json = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_operation_render_json(op, params.as_ptr(), 1, &mut json) },
+            DbspecStatus::Ok
+        );
+        let text = unsafe { CStr::from_ptr(json) }.to_str().unwrap().to_owned();
+        assert_eq!(text, r#"{"statements":["A `a``b`","C"]}"#);
+        unsafe { dbspec_string_free(json) };
+
+        let bad = [DbspecParam {
+            name: c"c".as_ptr(),
+            value: c"yes".as_ptr(),
+        }];
+        list = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_operation_render(op, bad.as_ptr(), 1, &mut list) },
+            DbspecStatus::InvalidValue
+        );
+        assert!(list.is_null());
+        assert!(last_error().unwrap().contains("boolean"));
+
+        assert_eq!(
+            unsafe { dbspec_operation_info_json(op, &mut json) },
+            DbspecStatus::Ok
+        );
+        let info: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(json) }.to_str().unwrap()).unwrap();
+        assert_eq!(info["method"], "emulated");
+        unsafe { dbspec_string_free(json) };
+        unsafe { dbspec_operation_free(op) };
+
+        let mut op = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_profile_operation(protocol, c"o".as_ptr(), &mut op) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(
+            unsafe { dbspec_operation_render(op, ptr::null(), 0, &mut list) },
+            DbspecStatus::InvalidArgument
+        );
+        unsafe { dbspec_operation_free(op) };
+        for p in [old, profile, protocol] {
+            unsafe { dbspec_profile_free(p) };
+        }
     }
 }

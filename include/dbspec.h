@@ -15,7 +15,7 @@
 #define DBSPEC_ABI_VERSION_MAJOR 0
 
 // Minor version of the C ABI. Grows when functions are added within one major version.
-#define DBSPEC_ABI_VERSION_MINOR 5
+#define DBSPEC_ABI_VERSION_MINOR 6
 
 // Status code returned by every fallible C function. `0` is success.
 //
@@ -169,8 +169,22 @@ typedef enum DbspecCellKind {
   DBSPEC_CELL_KIND_BOOLEAN = 3,
 } DbspecCellKind;
 
+// How an operation's implementation is carried out.
+typedef enum DbspecOperationMethod {
+  // One rendered statement.
+  DBSPEC_OPERATION_METHOD_TEMPLATE = 0,
+  // Several rendered statements, e.g. a table rebuild.
+  DBSPEC_OPERATION_METHOD_EMULATED = 1,
+  // A client library call instead of SQL (`protocol_call` in `dbspec_operation_info_json`).
+  DBSPEC_OPERATION_METHOD_PROTOCOL = 2,
+} DbspecOperationMethod;
+
 // The SQL in a driver's placeholder style and the parameter names in the order the driver takes the values.
 typedef struct DbspecBoundQuery DbspecBoundQuery;
+
+// An operation for one server: the implementation that applies (`dbspec_profile_operation`). Immutable; keeps
+// the bundle alive.
+typedef struct DbspecOperation DbspecOperation;
 
 // One server: an engine and a version (`dbspec_profile_new`). Immutable; it keeps the bundle it was
 // created from alive, so it stays valid after `dbspec_specs_free`. Use one per connection.
@@ -185,6 +199,9 @@ typedef struct DbspecRows DbspecRows;
 
 // A loaded bundle. Immutable; one handle may be used from several threads at the same time.
 typedef struct DbspecSpecs DbspecSpecs;
+
+// Rendered statements, to send in order, each on its own (`dbspec_operation_render`).
+typedef struct DbspecStatementList DbspecStatementList;
 
 // The tokens of an input (`dbspec_profile_tokens`). Immutable.
 typedef struct DbspecTokenList DbspecTokenList;
@@ -235,7 +252,8 @@ typedef struct DbspecUnit {
   uint64_t repeat;
 } DbspecUnit;
 
-// A query parameter, as text (read per the parameter's type: integers in decimal, booleans `1`/`0`).
+// A query or operation parameter, as text (read per the parameter's type or kind: integers in decimal;
+// booleans `1`/`0` for queries, `true`/`false` for operations).
 typedef struct DbspecParam {
   const char *name;
   const char *value;
@@ -689,6 +707,97 @@ DbspecStatus dbspec_query_transform_json(const struct DbspecQuery *query,
                                          size_t count,
                                          const char *raw_rows,
                                          char **out);
+
+// The operation `id` for this server. Fails with `NOT_FOUND` for an id that is not in the bundle and
+// `NO_VARIANT` when no implementation applies or its status is unsupported / unknown.
+//
+// On success `*out` receives a handle to free with `dbspec_operation_free`; on failure it is set to NULL.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `id` NULL or a NUL-terminated string; `out` NULL or valid for
+// writes.
+DbspecStatus dbspec_profile_operation(const struct DbspecProfile *profile,
+                                      const char *id,
+                                      struct DbspecOperation **out);
+
+// Frees an operation handle. NULL is ignored.
+//
+// # Safety
+// `operation` must be NULL or a handle from `dbspec_profile_operation` that has not been freed.
+void dbspec_operation_free(struct DbspecOperation *operation);
+
+// The implementation's status: `SUPPORTED` or `PARTIAL` (others are not available). `*out` is `UNKNOWN` on
+// failure.
+//
+// # Safety
+// `operation` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_operation_status(const struct DbspecOperation *operation,
+                                     DbspecSupport *out);
+
+// How the implementation is carried out. `*out` is `TEMPLATE` on failure.
+//
+// # Safety
+// `operation` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_operation_method(const struct DbspecOperation *operation,
+                                     enum DbspecOperationMethod *out);
+
+// The operation as JSON: `{"id", "title", "description"?, "parameters": [{"name", "kind"}], "status",
+// "method", "templates": [text], "protocol_call"?, "result_column"? (name or 1-based position),
+// "requires": [name], "transactional"?, "caveats": [text], "notes": [text]}`.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// `operation` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_operation_info_json(const struct DbspecOperation *operation,
+                                        char **out);
+
+// Renders the statements to send in order, each on its own. Parameters are text: a boolean `true` or
+// `false`, an integer `[+-]?[0-9]+`; empty means not set. Fails with `INVALID_VALUE` for an unknown name, a
+// value its kind cannot take or quote, a required or used parameter that is not set, and `INVALID_ARGUMENT`
+// for a protocol call (no SQL).
+//
+// On success `*out` receives a list to free with `dbspec_statement_list_free`; on failure it is set to NULL.
+//
+// # Safety
+// `operation` must be NULL or a live handle; `params` NULL (with `count` 0) or `count` readable parameters;
+// `out` NULL or valid for writes.
+DbspecStatus dbspec_operation_render(const struct DbspecOperation *operation,
+                                     const struct DbspecParam *params,
+                                     size_t count,
+                                     struct DbspecStatementList **out);
+
+// Number of statements (0 for a NULL list).
+//
+// # Safety
+// `list` must be NULL or a live list.
+size_t dbspec_statement_list_len(const struct DbspecStatementList *list);
+
+// Statement number `index` (from 0); valid until the list is freed. NULL for a NULL list or an index out of
+// range.
+//
+// # Safety
+// `list` must be NULL or a live list.
+const char *dbspec_statement_list_get(const struct DbspecStatementList *list,
+                                      size_t index);
+
+// Frees a statement list. NULL is ignored.
+//
+// # Safety
+// `list` must be NULL or a list from `dbspec_operation_render` that has not been freed.
+void dbspec_statement_list_free(struct DbspecStatementList *list);
+
+// `dbspec_operation_render` as JSON, like `rendered` in `dbspecs show operation ... --param --json`:
+// `{"statements": [sql]}`.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// As `dbspec_operation_render`.
+DbspecStatus dbspec_operation_render_json(const struct DbspecOperation *operation,
+                                          const struct DbspecParam *params,
+                                          size_t count,
+                                          char **out);
 
 #ifdef __cplusplus
 }  // extern "C"
