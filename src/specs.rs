@@ -328,6 +328,16 @@ impl Specs {
     pub fn protocol_ids(&self) -> Vec<&str> {
         self.protocols.keys().map(String::as_str).collect()
     }
+
+    /// An engine's display name (`MySQL`, ...), `None` for an id that is not in the bundle.
+    pub fn engine_name(&self, id: &str) -> Option<&str> {
+        self.engines.get(id).map(|e| e.name.as_str())
+    }
+
+    /// A capability's title, `None` for an id that is not in the bundle.
+    pub fn capability_title(&self, id: &str) -> Option<&str> {
+        self.capabilities.get(id).map(|c| c.title.as_str())
+    }
 }
 
 /// Compiles a `version_pattern`; database-specs defines exactly three groups (major, minor, patch).

@@ -13,6 +13,7 @@ cargo test                                       # unit + bundle tests + header 
 cargo fmt && cargo clippy --all-targets -- -D warnings
 scripts/c-smoke.sh                               # C caller against the cdylib
 scripts/pascal-test.sh                           # Pascal binding (bindings/pascal) tests, needs fpc
+cargo run -q -p dbspec-cli -- profile -e mysql -v 8.0   # cli/: the library's answers as text / --json, like dbspecs show
 DBSPEC_UPDATE_HEADER=1 cargo test --test header  # regenerate include/dbspec.h
 scripts/update-detection-fixtures.py ../database-specs  # tests/fixtures/detection.json from dbspecs test results
 scripts/update-profile-fixtures.py ../database-specs    # tests/fixtures/profiles.json from dbspecs show
@@ -47,6 +48,8 @@ scripts/fetch-release.py DEST [--tag vX.Y.Z]     # a release's library and bundl
   `lexer.json`, `queries.json` and `operations.json` from its resolver, reference lexer and query reference (`dbspecs show`,
   `specs.py`). A new engine, target, query, operation, resolution, lexing, quoting or template rule there means: regenerate them
   here.
+- **`cli/` (`dbspec-cli`)** only formats what the Rust API answers; a new library feature gets its command
+  there (flags as in `dbspecs show`). No rules or facts of its own.
 - Capabilities are four-valued (supported / partial / unsupported / unknown), never a boolean.
 - **Releases** (ADR-0003): tag `vX.Y.Z` equal to `Cargo.toml`'s version, only after CI passed for the commit; new ABI
   functions raise the minor, data-only pin moves and fixes the patch. `.github/workflows/release.yml` builds, checks

@@ -82,6 +82,10 @@ impl<'s> Keywords<'s> {
     pub fn complete(&self) -> bool {
         self.list.complete
     }
+    /// The list's notes (how it was made, what it misses).
+    pub fn notes(&self) -> &'s [String] {
+        &self.list.notes
+    }
     pub fn reserved(&self) -> &'s [String] {
         &self.list.reserved
     }

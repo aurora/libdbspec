@@ -27,6 +27,16 @@ impl Version {
     }
 }
 
+/// `8`, `8.0` or `8.0.13`; missing components are 0. Fails with `InvalidArgument`.
+impl std::str::FromStr for Version {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        parse_version(text, "version")
+            .map_err(|_| Error::InvalidArgument(format!("not a version: {text:?}")))
+    }
+}
+
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
@@ -85,6 +95,18 @@ impl Range {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_user_versions() {
+        assert_eq!("8.0".parse::<Version>().unwrap(), Version::new(8, 0, 0));
+        assert_eq!("8.0.36".parse::<Version>().unwrap(), Version::new(8, 0, 36));
+        for bad in ["", "8.", "x", "1.2.3.4", "8.0-beta"] {
+            assert!(
+                matches!(bad.parse::<Version>(), Err(Error::InvalidArgument(_))),
+                "{bad}"
+            );
+        }
+    }
 
     #[test]
     fn parses_bundle_versions() {

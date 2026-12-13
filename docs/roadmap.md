@@ -6,8 +6,9 @@ file is the plan, not a decision: each step that changes the bundle format, the 
 gets its own ADR here (and in database-specs where it touches the data) before it is built.
 
 Done so far: slices 1 and 2 of [ADR-0001](adr/0001-rust-library-with-c-abi-over-the-database-specs-bundle.md)
-(detection, profiles, capabilities, keywords, lexer and splitter, query contracts, operations) and the Pascal binding
-(`bindings/pascal`).
+(detection, profiles, capabilities, keywords, lexer and splitter, query contracts, operations) the Pascal binding
+(`bindings/pascal`) and `dbspec-cli` (`cli/`), which shows the library's answers as text or JSON; each step below
+adds its command there.
 
 ## Rules for every step
 

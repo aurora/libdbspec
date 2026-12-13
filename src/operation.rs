@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
 use crate::profile::{Profile, Support};
+use crate::specs::Specs;
 use crate::template::{self, Kind};
 use crate::version::Range;
 
@@ -179,6 +180,13 @@ pub struct OperationImpl<'s> {
     id: &'s str,
     op: &'s Operation,
     imp: &'s Implementation,
+}
+
+impl Specs {
+    /// An operation's title, `None` for an id that is not in the bundle.
+    pub fn operation_title(&self, id: &str) -> Option<&str> {
+        self.operations.get(id).map(|o| o.title.as_str())
+    }
 }
 
 impl<'s> Profile<'s> {

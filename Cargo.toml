@@ -9,6 +9,12 @@ repository = "https://github.com/aurora/libdbspec"
 readme = "README.md"
 exclude = ["vendor/", "docs/chats/"]
 
+[workspace]
+# cli/: dbspec-cli, a command line view of what the library answers. A member of the default set, so `cargo test`
+# and `cargo clippy` cover it; the C library does not depend on it.
+members = [".", "cli"]
+default-members = [".", "cli"]
+
 [lib]
 # cdylib/staticlib: the C ABI (libdbspec.so, dbspec.dll, libdbspec.a); rlib: Rust users and the tests.
 name = "dbspec"

@@ -183,6 +183,29 @@ database-specs' README, "Queries and templates", "Operations".
   immutable and may be shared between threads.
 - Offsets into SQL input are byte offsets into its UTF-8.
 
+## Looking at the bundle: `dbspec-cli`
+
+`cli/` is a small program over the Rust API that shows what the library answers, as text or (`--json`) as the
+library's JSON. Its commands and flags follow `dbspecs show`, database-specs' reference, so the two can be put side
+by side: `dbspecs show` is what database-specs resolves from its sources, `dbspec-cli` what this library makes of a
+bundle (the one a program ships, too). It needs no Python.
+
+```bash
+cargo run -q -p dbspec-cli -- --help
+cargo run -q -p dbspec-cli -- list query
+cargo run -q -p dbspec-cli -- profile -e mariadb -v 10.5
+cargo run -q -p dbspec-cli -- capability returning -e mariadb -v 10.5
+cargo run -q -p dbspec-cli -- tokens -e mysql -v 8.4 --setting sql_mode=ANSI_QUOTES --sql 'SELECT "a"'
+cargo run -q -p dbspec-cli -- split -e sqlserver -v 16 --file script.sql
+cargo run -q -p dbspec-cli -- query list-columns -e postgresql -v 16 --param schema=public --param table=t
+cargo run -q -p dbspec-cli -- operation rename-table -e mysql -v 8.0 --param table=a.b --param new_name=c
+cargo run -q -p dbspec-cli -- detect mysql --answer '8.0.36-0ubuntu0.22.04.1'
+```
+
+The bundle is `--bundle FILE`, else `DBSPEC_BUNDLE`, else `db-specs.json` next to the program, else the one
+`scripts/build-bundle.sh` builds in this tree. Exit codes: 0 ok, 1 bundle not loadable, 2 bad input, 3 no variant for
+the engine and version. The program is not part of the releases (ADR-0003 lists what they carry).
+
 ## Development
 
 Needs a Rust toolchain and [uv](https://docs.astral.sh/uv/) (to build the bundle from the submodule).
@@ -194,6 +217,7 @@ scripts/move-database-specs.sh [REV] # move the pin (default origin/main): bundl
 cargo test                           # unit tests, bundle and conformance tests, header check
 scripts/c-smoke.sh                   # compile and run tests/c/smoke.c against the cdylib
 scripts/pascal-test.sh               # Pascal binding tests (needs Free Pascal 3.2)
+cargo run -q -p dbspec-cli -- --help   # what the library answers, as text or JSON (cli/)
 DBSPEC_UPDATE_HEADER=1 cargo test --test header   # regenerate include/dbspec.h after changing src/ffi.rs
 scripts/update-detection-fixtures.py ../database-specs   # detection cases from real servers (after dbspecs test)
 scripts/update-profile-fixtures.py ../database-specs     # capability / keyword answers of dbspecs show

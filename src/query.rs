@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use crate::error::{Error, Result};
 use crate::lexer::TokenKind;
 use crate::profile::Profile;
+use crate::specs::Specs;
 use crate::template;
 use crate::version::Range;
 
@@ -411,6 +412,13 @@ pub struct QueryVariant<'s> {
     id: &'s str,
     query: &'s Query,
     variant: &'s Variant,
+}
+
+impl Specs {
+    /// A query contract's title, `None` for an id that is not in the bundle.
+    pub fn query_title(&self, id: &str) -> Option<&str> {
+        self.queries.get(id).map(|q| q.title.as_str())
+    }
 }
 
 impl<'s> Profile<'s> {
