@@ -19,6 +19,7 @@ import platform
 import subprocess
 import sys
 import tarfile
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -47,13 +48,23 @@ def current_tag() -> str:
         sys.exit(3)
 
 
-def download(url: str) -> bytes:
+def download(url: str, missing: str) -> bytes:
+    """The bytes at url; exits with `missing` on 404 and with a short message on other failures."""
     request = urllib.request.Request(url, headers={"User-Agent": "libdbspec-fetch-release"})
     token = os.environ.get("GITHUB_TOKEN")
     if token and url.startswith("https://github.com/"):
         request.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(request, timeout=120) as response:
-        return response.read()
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            return response.read()
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            sys.exit(f"{missing} ({url}: 404)")
+        hint = "; set GITHUB_TOKEN if this is GitHub's rate limit" if e.code in (403, 429) else ""
+        sys.exit(f"{url}: HTTP {e.code} {e.reason}{hint}")
+    except (urllib.error.URLError, OSError) as e:
+        reason = getattr(e, "reason", e)
+        sys.exit(f"{url}: {reason}")
 
 
 def members(name: str, data: bytes) -> dict[str, bytes]:
@@ -89,7 +100,9 @@ def main() -> None:
     base = (args.base_url or f"https://github.com/{REPOSITORY}/releases/download/{tag}").rstrip("/")
 
     sums = {}
-    for line in download(f"{base}/SHA256SUMS").decode().splitlines():
+    missing = (f"no release {tag}: the tag does not exist, or its release workflow has not published yet"
+               if not args.base_url else f"no SHA256SUMS at {base}")
+    for line in download(f"{base}/SHA256SUMS", missing).decode().splitlines():
         digest, name = line.split(maxsplit=1)
         sums[name.lstrip("*")] = digest
 
@@ -99,7 +112,7 @@ def main() -> None:
     for asset in assets:  # every asset is checked before anything is written
         if asset not in sums:
             sys.exit(f"{asset} is not in the release's SHA256SUMS")
-        data = download(f"{base}/{asset}")
+        data = download(f"{base}/{asset}", f"{asset} is in SHA256SUMS but not in the release")
         if hashlib.sha256(data).hexdigest() != sums[asset]:
             sys.exit(f"{asset}: checksum mismatch, nothing installed")
         verified[asset] = data
