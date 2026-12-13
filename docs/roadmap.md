@@ -6,9 +6,9 @@ file is the plan, not a decision: each step that changes the bundle format, the 
 gets its own ADR here (and in database-specs where it touches the data) before it is built.
 
 Done so far: slices 1 and 2 of [ADR-0001](adr/0001-rust-library-with-c-abi-over-the-database-specs-bundle.md)
-(detection, profiles, capabilities, keywords, lexer and splitter, query contracts, operations) the Pascal binding
-(`bindings/pascal`) and `dbspec-cli` (`cli/`), which shows the library's answers as text or JSON; each step below
-adds its command there.
+(detection, profiles, capabilities, keywords, lexer and splitter, query contracts, operations), the Pascal binding
+(`bindings/pascal`), `dbspec-cli` (`cli/`), which shows the library's answers as text or JSON (each step below adds
+its command there), and step 0: release `v0.1.0`.
 
 ## Rules for every step
 
@@ -29,6 +29,7 @@ These are the requests' own rules, and the library's:
 *libdbspec.* Tagged releases with prebuilt libraries (Linux x64 for glibc 2.28, Windows x64), the bundle and
 checksums, and a fetch script for consumers. Nothing in QueryMole depends on libdbspec before this exists.
 Decision: [ADR-0003](adr/0003-releases-with-prebuilt-libraries-and-the-bundle.md).
+Done: `v0.1.0` (C ABI 0.6). Still open: an explicit runtime build option in database-specs (ADR-0003, point 4).
 
 ## 1. Splitting for every engine
 
@@ -52,12 +53,32 @@ Decision: [ADR-0003](adr/0003-releases-with-prebuilt-libraries-and-the-bundle.md
   built-in function, identifier (quoted / unquoted), string, number, comment (line / block / executable), operator,
   punctuation, parameter / variable, client command, unterminated, unknown.
 - **Lists of data types and built-in functions** per engine and version in database-specs, next to `keywords/`
-  (research effort comparable to the keyword lists; until they exist the classes stay unknown, never guessed).
+  (research effort comparable to the keyword lists; until they exist the classes stay unknown, never guessed). With
+  signatures (parameters, optional and variadic ones, return type), kind (scalar, aggregate, window) and a
+  documentation link, so completion and signature help (step 2a) use the same data; descriptions in the project's
+  own words, not copied from the manuals.
 - **Context rules** as data where the lexer alone cannot decide (a non-reserved word followed by `(`, a keyword after
   `.`), applied by generic code.
 - **Line by line:** `highlight(line, state_in) -> tokens, state_out` for editors such as SynEdit, which keep one
   integer per line. The state carries strings (a `DELIMITER $$`, a dollar-quote tag), so it is an id into a table the
   profile keeps (interned, comparable by value), not a struct.
+
+## 2a. Code completion, level 1
+
+*Both.* Decision (proposed): [ADR-0004](adr/0004-code-completion-context-from-the-library-schema-from-the-client.md).
+The library answers what fits at an offset; the client fills in the database's names from its own schema cache
+(filled with the introspection queries) and ranks and shows them. The library never sees the schema.
+
+- **Complete at offset:** for the unit around the offset, the slots that fit (keyword, function, data type, schema,
+  table, column, new alias), the qualifier before the cursor resolved to a relation in scope, the relations in scope
+  (tables with aliases, CTEs, derived tables), the range the choice replaces, and the spec candidates (keywords,
+  functions with signatures, types) for the engine and version. JSON first. Unknown where the rules cannot decide.
+- **Signature help:** the function call and the argument index at the offset, with the signature from the data.
+- **Context rules as data** in database-specs: which keywords open which slot, how relations and aliases are
+  introduced; a corpus of cursor positions with the expected answers, as for splitting.
+- Needs the function and data type lists of step 2.
+
+Until then QueryMole can offer keyword completion from the profile's keyword list alone.
 
 ## 3. Statements and server errors
 
@@ -83,7 +104,10 @@ engine (93 files) and a Python matcher that answers only "matches / does not mat
    set of expected tokens, "incomplete" (input ended, as while typing) distinct from "wrong here", a stable code;
    tested on a corpus of valid and invalid statements confirmed on the servers.
 3. **The matcher in libdbspec**, conformance-tested against that reference like the lexer; within the editor budget.
-4. **Completion candidates:** the expected-token set at an offset.
+4. **Code completion, level 2** (ADR-0004): the matcher's expected-token set at an offset and the grammars'
+   **identifier roles** (table, column, schema, function reference; alias and CTE definitions, data in
+   database-specs), with the same answer as level 1 (step 2a). It replaces level 1 for statements whose grammar is
+   complete; level 1 stays the fallback.
 
 Its value grows with the grammar coverage, which is research in database-specs; until a statement has a complete
 grammar, the check says nothing about it.
@@ -105,7 +129,28 @@ the SVG database-specs already builds.
 - **Operations for client menus:** pagination (`LIMIT` / `TOP` / `FETCH FIRST`), `EXPLAIN` (plain, with analysis),
   listing and ending sessions, checked against QueryMole's `docs/multi-database-inventory.md`.
 - **Light statement analysis (stretch, last):** tables, aliases and CTE names of a `SELECT`, the clause at the cursor;
-  only for statements with complete grammars.
+  only for statements with complete grammars. Completion level 1 (step 2a) already answers the relations in scope from
+  tokens and rules; this item is the grammar-based version of it.
+
+## Out of scope
+
+Not libdbspec's (ADR-0004): the schema cache and its refresh, ranking and presentation of completions (the client);
+semantic checks against the schema (not planned; a library of its own if ever); a SQL formatter and a language server
+(projects of their own on top of libdbspec if needed; QueryMole binds SynEdit natively).
+
+## What database-specs needs to collect
+
+In the order of the steps above; each is designed there (schema, `BUNDLE-FORMAT.md`, Python reference, tests on the
+servers):
+
+| Data | For step |
+|------|----------|
+| Split corpus for every engine; client commands; statements that change a lexical setting | 1 |
+| Token classes; data types and built-in functions with signatures; context rules for highlighting | 2 |
+| Completion context rules and a corpus of cursor positions | 2a |
+| Error location patterns, error catalogue, statement classification | 3 |
+| Grammar coverage, reference matcher with diagnostics, expression grammar (`query.expressions`), identifier roles | 4 |
+| Statement lists, EBNF and diagram model per version | 5 |
 
 ## Bundle size
 
