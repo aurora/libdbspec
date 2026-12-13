@@ -1,7 +1,8 @@
 # libdbspec
 
 Rust library with a C ABI over the database-specs bundle (`vendor/database-specs`, git submodule).
-Decisions: `docs/adr/` (ADR-0001 is the founding one). Content is written in English.
+Decisions: `docs/adr/` (ADR-0001 is the founding one). Plan: `docs/roadmap.md` (from QueryMole's
+`docs/libdbspec-requests.md`). Content is written in English.
 
 ## Commands
 

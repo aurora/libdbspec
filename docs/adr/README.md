@@ -9,6 +9,7 @@ Template: Status · Context · Decision · Consequences · Alternatives · Relat
 |---|---|---|
 | [0001](0001-rust-library-with-c-abi-over-the-database-specs-bundle.md) | A Rust library with a C ABI over the database-specs bundle | Accepted |
 | [0002](0002-lexer-from-a-machine-readable-lexical-spec.md) | A lexer from a machine-readable lexical spec (bundle format 3 first) | Accepted |
+| [0003](0003-releases-with-prebuilt-libraries-and-the-bundle.md) | Releases with prebuilt libraries and the bundle | Proposed |
 
 ## Numbering
 

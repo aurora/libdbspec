@@ -197,7 +197,7 @@ cargo build --release --target x86_64-pc-windows-gnu   # Win64 (needs MinGW-w64)
 A daily canary workflow (`.github/workflows/canary.yml`) runs `scripts/move-database-specs.sh` against
 database-specs' main: when it fails, database-specs has something the library does not implement yet.
 
-Decisions are recorded in [docs/adr](docs/adr/README.md).
+Decisions are recorded in [docs/adr](docs/adr/README.md); what comes next is in [docs/roadmap.md](docs/roadmap.md).
 
 ## License
 
