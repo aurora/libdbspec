@@ -1,6 +1,6 @@
 # ADR-0003 — Releases with prebuilt libraries and the bundle
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-13
 - Deciders: Harald Lapp (project owner)
 
@@ -35,7 +35,7 @@ What exists:
 
 ## Decision
 
-Proposed:
+Accepted:
 
 1. **Tags and versions.** A release is a tag `vMAJOR.MINOR.PATCH` on `main`; `Cargo.toml`'s version equals it (the
    release workflow checks this). While the ABI is `0.x`, a release that adds functions raises the minor version; a

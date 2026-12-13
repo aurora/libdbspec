@@ -14,6 +14,15 @@ contracts (the SQL variant, inline parameters, placeholders in the driver's styl
 operations (statements rendered from the operation templates). A Pascal binding (Free Pascal, Delphi) is in
 [bindings/pascal](bindings/pascal/README.md).
 
+## Getting it
+
+Releases ([ADR-0003](docs/adr/0003-releases-with-prebuilt-libraries-and-the-bundle.md)) carry `libdbspec.so` (Linux
+x64, glibc 2.28 or newer), `dbspec.dll` with its import library (Windows x64, MinGW, no runtime DLLs), the header,
+the bundle `db-specs.json` the release was tested with, and `SHA256SUMS`. Ship the library and the bundle next to
+your program. `scripts/fetch-release.py DEST` downloads and checks them for the tag a checkout (for example a
+submodule) is on; on a commit that is not a release tag it exits with 3, and you build from source:
+`cargo build --release` and `scripts/build-bundle.sh`.
+
 ## Using it from C (or Pascal, .NET, ...)
 
 ```c
@@ -192,6 +201,7 @@ scripts/update-lexer-fixtures.py ../database-specs       # tokens / statements o
 scripts/update-query-fixtures.py ../database-specs       # queries, placeholders, transforms, quoting (reference)
 scripts/update-operation-fixtures.py ../database-specs   # rendered operation statements of dbspecs show operation
 cargo build --release --target x86_64-pc-windows-gnu   # Win64 (needs MinGW-w64)
+scripts/package-release.py ...       # one release asset, with its checks (used by .github/workflows/release.yml)
 ```
 
 A daily canary workflow (`.github/workflows/canary.yml`) runs `scripts/move-database-specs.sh` against

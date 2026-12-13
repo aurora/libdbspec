@@ -19,6 +19,7 @@ scripts/update-profile-fixtures.py ../database-specs    # tests/fixtures/profile
 scripts/update-lexer-fixtures.py ../database-specs      # tests/fixtures/lexer.json from dbspecs show tokens / split
 scripts/update-query-fixtures.py ../database-specs      # tests/fixtures/queries.json from dbspecs show query / specs.py
 scripts/update-operation-fixtures.py ../database-specs  # tests/fixtures/operations.json from dbspecs show operation
+scripts/fetch-release.py DEST [--tag vX.Y.Z]     # a release's library and bundle, checked (consumers)
 ```
 
 ## Rules
@@ -47,3 +48,7 @@ scripts/update-operation-fixtures.py ../database-specs  # tests/fixtures/operati
   `specs.py`). A new engine, target, query, operation, resolution, lexing, quoting or template rule there means: regenerate them
   here.
 - Capabilities are four-valued (supported / partial / unsupported / unknown), never a boolean.
+- **Releases** (ADR-0003): tag `vX.Y.Z` equal to `Cargo.toml`'s version, only after CI passed for the commit; new ABI
+  functions raise the minor, data-only pin moves and fixes the patch. `.github/workflows/release.yml` builds, checks
+  (glibc 2.28, DLL imports, no `verification` in the bundle) and publishes; started by hand it is a dry run. Tag and
+  push only when the user says so.

@@ -1,0 +1,195 @@
+name: Release
+
+# ADR-0003. A pushed tag vMAJOR.MINOR.PATCH publishes a release, if CI passed for the tagged commit. Started by hand
+# (workflow_dispatch) it is a dry run: the same builds and checks, results kept as workflow artifacts, no release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        run: |
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="$GITHUB_REF_NAME"
+            if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Tag '$tag' is not of the form vMAJOR.MINOR.PATCH"; exit 1
+            fi
+            if [[ "${tag#v}" != "$cargo_version" ]]; then
+              echo "::error::Tag $tag differs from Cargo.toml's version $cargo_version"; exit 1
+            fi
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "version=0.0.0-dryrun.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+  verify-ci:
+    name: CI passed for this commit
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}" \
+            --jq '[.workflow_runs[] | select(.status=="completed")] | map(.conclusion) | join(",")')
+          echo "CI conclusions for ${GITHUB_SHA}: ${result:-none}"
+          if [[ ",${result}," != *",success,"* ]]; then
+            echo "::error::No successful CI run for ${GITHUB_SHA}. Let CI pass before tagging."; exit 1
+          fi
+
+  bundle:
+    name: Bundle
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: astral-sh/setup-uv@v6
+      - name: Build the bundle in a clean checkout (no verification section)
+        run: scripts/build-bundle.sh
+      - name: Package
+        run: |
+          scripts/package-release.py bundle "${{ needs.plan.outputs.version }}" \
+            vendor/database-specs/dist/db-specs.json dist
+          cp vendor/database-specs/dist/db-specs.json dist-json.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-bundle
+          path: dist/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-json
+          path: dist-json.json
+          if-no-files-found: error
+
+  linux:
+    name: Linux x64 (manylinux_2_28)
+    needs: [plan, bundle]
+    runs-on: ubuntu-latest
+    # glibc 2.28: loads on QueryMole's AppImage base (2.34) and older systems (ADR-0003).
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    env:
+      PY: /opt/python/cp312-cp312/bin/python
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: git config --global --add safe.directory '*'
+      - name: Install Rust
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: cargo build --release --locked
+      - uses: actions/download-artifact@v4
+        with:
+          name: bundle-json
+      - name: C smoke test against the release library
+        run: |
+          gcc -std=c99 -Wall -Wextra -Werror -pedantic -Iinclude tests/c/smoke.c -Ltarget/release -ldbspec \
+            -Wl,-rpath,"$PWD/target/release" -o smoke
+          ./smoke dist-json.json
+      - name: Package (checks the glibc requirement)
+        run: $PY scripts/package-release.py linux-x64 "${{ needs.plan.outputs.version }}" target/release/libdbspec.so dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-linux-x64
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64 (MinGW)
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - name: Install MinGW-w64
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+      - name: Build
+        run: cargo build --release --locked --target x86_64-pc-windows-gnu
+      - name: Package (checks the DLL's imports)
+        run: |
+          scripts/package-release.py windows-x64 "${{ needs.plan.outputs.version }}" \
+            target/x86_64-pc-windows-gnu/release/dbspec.dll target/x86_64-pc-windows-gnu/release/libdbspec.dll.a dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-windows-x64
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [plan, verify-ci, bundle, linux, windows]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: asset-*
+          path: assets
+          merge-multiple: true
+      - name: Checksums and notes
+        run: |
+          cd assets
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          cd ..
+          version="${{ needs.plan.outputs.version }}"
+          abi="$(sed -n 's/^#define DBSPEC_ABI_VERSION_MAJOR //p' include/dbspec.h).$(sed -n 's/^#define DBSPEC_ABI_VERSION_MINOR //p' include/dbspec.h)"
+          specs="$(git -C vendor/database-specs rev-parse --short HEAD)"
+          format="$(sed -n 's/^FORMAT_VERSION = //p' vendor/database-specs/tooling/dbspecs/build.py)"
+          cat > notes.md <<NOTES
+          libdbspec $version: C ABI $abi, database-specs \`$specs\` (bundle format_version $format).
+
+          | Asset | Contents | Tested before publishing |
+          |-------|----------|--------------------------|
+          | \`dbspec-$version-linux-x64.tar.gz\` | \`libdbspec.so\` (glibc 2.28 or newer), \`dbspec.h\` | Rust tests, C smoke test, Pascal binding tests (CI); C smoke test of this build |
+          | \`dbspec-$version-windows-x64.zip\` | \`dbspec.dll\`, \`libdbspec.dll.a\` (MinGW, no runtime DLLs), \`dbspec.h\` | Rust tests and C smoke test on Windows (CI); Pascal not tested on Windows |
+          | \`db-specs-$version.zip\` | \`db-specs.json\` (no \`verification\` section), database-specs' MIT licence | conformance tests (CI) |
+
+          The Pascal binding is source: \`bindings/pascal\` in this tag. \`scripts/fetch-release.py\` downloads and
+          checks these assets. Checksums are in \`SHA256SUMS\`. See ADR-0003.
+          NOTES
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "libdbspec ${{ needs.plan.outputs.version }}" \
+            --notes-file notes.md assets/*
