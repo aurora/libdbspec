@@ -87,6 +87,12 @@ pub(crate) struct KeywordList {
 
 // The parts of the bundle this version of the library reads. Unknown fields and sections are ignored.
 
+/// The first pass: only `format_version`, any JSON value (a non-number is an unsupported format, not a parse error).
+#[derive(Deserialize)]
+struct FormatProbe {
+    format_version: Option<Value>,
+}
+
 #[derive(Deserialize)]
 struct BundleDoc {
     engines: BTreeMap<String, EngineDoc>,
@@ -169,15 +175,18 @@ impl Specs {
 
     /// Loads a bundle from its JSON bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let root: Value = serde_json::from_slice(bytes).map_err(|e| Error::Parse(e.to_string()))?;
-        // Check the format before the structure: a newer format may have changed the structure.
-        let format_version = root.get("format_version").and_then(Value::as_u64);
+        // Check the format before the structure: a newer format may have changed the structure. Both passes read
+        // the bytes directly and skip what they do not need (sections this library does not read, such as
+        // `verification` or `syntax`), so no JSON tree of the whole bundle is ever built.
+        let probe: FormatProbe =
+            serde_json::from_slice(bytes).map_err(|e| Error::Parse(e.to_string()))?;
+        let format_version = probe.format_version.as_ref().and_then(Value::as_u64);
         let format_version = match format_version {
             Some(v) if SUPPORTED_FORMAT_VERSIONS.contains(&v) => v,
             found => return Err(Error::UnsupportedFormat { found }),
         };
         let doc: BundleDoc =
-            serde_json::from_value(root).map_err(|e| Error::Parse(e.to_string()))?;
+            serde_json::from_slice(bytes).map_err(|e| Error::Parse(e.to_string()))?;
 
         let mut engines = BTreeMap::new();
         for (id, engine) in doc.engines {
@@ -395,6 +404,24 @@ mod tests {
     fn rejects_missing_format_version() {
         let err = Specs::from_bytes(br#"{"engines": {}}"#).unwrap_err();
         assert!(matches!(err, Error::UnsupportedFormat { found: None }));
+    }
+
+    #[test]
+    fn checks_the_format_before_the_structure() {
+        // A newer format with a structure this library cannot read is an unsupported format, not a parse error.
+        let err = Specs::from_bytes(br#"{"engines": [1, 2], "format_version": 4}"#).unwrap_err();
+        assert!(matches!(err, Error::UnsupportedFormat { found: Some(4) }));
+        let err = Specs::from_bytes(br#"{"format_version": "3", "engines": {}}"#).unwrap_err();
+        assert!(matches!(err, Error::UnsupportedFormat { found: None }));
+    }
+
+    #[test]
+    fn skips_sections_it_does_not_read() {
+        // Large or deeply nested unknown sections are skipped, whatever their shape.
+        let bundle = br#"{"verification": {"a": [[[{"b": null}]]], "c": "x"}, "syntax": [1, "two", {}],
+            "format_version": 3, "engines": {"e": {"name": "E"}}, "functions": {"f": {"signatures": []}}}"#;
+        let specs = Specs::from_bytes(bundle).unwrap();
+        assert_eq!(specs.engine_ids(), ["e"]);
     }
 
     #[test]
