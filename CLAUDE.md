@@ -18,6 +18,7 @@ DBSPEC_UPDATE_HEADER=1 cargo test --test header  # regenerate include/dbspec.h
 scripts/update-detection-fixtures.py ../database-specs  # tests/fixtures/detection.json from dbspecs test results
 scripts/update-profile-fixtures.py ../database-specs    # tests/fixtures/profiles.json from dbspecs show
 scripts/update-lexer-fixtures.py ../database-specs      # tests/fixtures/lexer.json from dbspecs show tokens / split
+scripts/update-highlight-fixtures.py ../database-specs  # tests/fixtures/highlight.json from dbspecs show highlight
 scripts/update-query-fixtures.py ../database-specs      # tests/fixtures/queries.json from dbspecs show query / specs.py
 scripts/update-operation-fixtures.py ../database-specs  # tests/fixtures/operations.json from dbspecs show operation
 scripts/fetch-release.py DEST [--tag vX.Y.Z]     # a release's library and bundle, checked (consumers)
@@ -45,7 +46,7 @@ scripts/fetch-release.py DEST [--tag vX.Y.Z]     # a release's library and bundl
   (`{$mode delphi}`, no generics or anonymous methods); Delphi is unverified.
 - **Conformance data is generated, never written by hand.** `tests/fixtures/detection.json` comes from
   database-specs' `dist/verification` (what real servers answered in `dbspecs test`), `profiles.json`,
-  `lexer.json`, `queries.json` and `operations.json` from its resolver, reference lexer and query reference (`dbspecs show`,
+  `lexer.json`, `highlight.json`, `queries.json` and `operations.json` from its resolver, reference lexer, highlighter and query reference (`dbspecs show`,
   `specs.py`). A new engine, target, query, operation, resolution, lexing, quoting or template rule there means: regenerate them
   here.
 - **`cli/` (`dbspec-cli`)** only formats what the Rust API answers; a new library feature gets its command

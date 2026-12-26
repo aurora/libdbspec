@@ -35,6 +35,13 @@ type
 
   TDbUnitKind = (ukStatement, ukBatch, ukClientCommand);
 
+  { The class of a token for highlighting; TokenClassName gives database-specs' name (keyword.reserved, ...). }
+  TDbTokenClass = (
+    tcKeywordReserved, tcKeywordNonreserved, tcType, tcFunction, tcIdentifier, tcIdentifierQuoted, tcString,
+    tcNumber, tcCommentLine, tcCommentBlock, tcCommentHint, tcCommentExecutable, tcOperator, tcPunctuation,
+    tcParameter, tcVariable, tcClientCommand, tcUnterminated, tcUnknown
+  );
+
   { How a driver writes placeholders: pkPositional '?', pkNumbered '$1', pkNamed ':name'. }
   TDbPlaceholderKind = (pkPositional, pkNumbered, pkNamed);
 
@@ -59,10 +66,14 @@ type
     function Found: Boolean;
   end;
 
+  { Offsets: StartByte..EndByte are bytes of the input's UTF-8; StartIndex..EndIndex the same range in the input
+    string's own unit (0-based; bytes where string is UTF-8, UTF-16 code units otherwise), for an editor. }
+
   { A token: bytes StartByte..EndByte of the input's UTF-8, and those bytes as Text. }
   TDbToken = record
     Kind: TDbTokenKind;
     StartByte, EndByte: NativeUInt;
+    StartIndex, EndIndex: NativeUInt;
     Text: string;
     Sub: string;             // 'national', 'line', 'hex', ... or ''
     Unterminated: Boolean;   // a quote or comment that runs to the end of the input
@@ -76,13 +87,27 @@ type
 
   { A unit to send: bytes StartByte..EndByte of the input (without the terminator), and those bytes as Sql. }
   TDbUnit = record
-    Kind: TDbUnitKind;
+    Kind: TDbUnitKind;       // ukClientCommand: the client's own command (\G, source), never sent
     StartByte, EndByte: NativeUInt;
+    StartIndex, EndIndex: NativeUInt;
     Sql: string;
     HasRepeat: Boolean;      // a batch the separator repeats (GO 3): send it Repeats times
     Repeats: UInt64;
+    Complete: Boolean;       // False only for an unfinished last unit (open block, string or comment)
+    ChangesSetting: TDbStringArray; // settings it changes (sql_mode): read them back, WithSetting for the rest
+    Terminator: string;      // in effect at its start: pass it to Split / Highlight to start again from here
   end;
   TDbUnitArray = array of TDbUnit;
+
+  { A token with its class for highlighting (no whitespace tokens). }
+  TDbClassifiedToken = record
+    TokenClass: TDbTokenClass;
+    Kind: TDbTokenKind;
+    StartByte, EndByte: NativeUInt;
+    StartIndex, EndIndex: NativeUInt;
+    Text: string;
+  end;
+  TDbClassifiedTokenArray = array of TDbClassifiedToken;
 
   { A query with the placeholders in the driver's style; ParamNames in the order the driver takes the values. }
   TDbBoundQuery = record

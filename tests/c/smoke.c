@@ -102,7 +102,25 @@ int main(int argc, char **argv) {
         CHECK(dbspec_unit_list_get(units, i, &unit) == DBSPEC_STATUS_OK);
         printf("unit %zu: %.*s\n", i, (int)(unit.end - unit.start), script + unit.start);
     }
+    /* The unit under the cursor, and the terminator to classify again from its start (ADR-0005). */
+    size_t at = 0;
+    CHECK(dbspec_unit_list_find(units, strlen(script) - 3, &at) == DBSPEC_STATUS_OK && at == 1);
+    DbspecUnitInfo info;
+    CHECK(dbspec_unit_list_info(units, 0, &info) == DBSPEC_STATUS_OK);
+    CHECK(info.complete && info.changes_setting_count == 0 && strcmp(info.terminator, "$$") == 0);
     dbspec_unit_list_free(units);
+
+    /* Classes for highlighting, the context rules applied: count( is a function, t a name. */
+    static const char select_count[] = "SELECT count(*) FROM t";
+    DbspecHighlightList *classes = NULL;
+    CHECK(dbspec_profile_highlight(profile, select_count, strlen(select_count), NULL, &classes) == DBSPEC_STATUS_OK);
+    CHECK(dbspec_highlight_list_len(classes) == 7);
+    DbspecClassifiedToken classified;
+    CHECK(dbspec_highlight_list_get(classes, 1, &classified) == DBSPEC_STATUS_OK);
+    CHECK(classified.token_class == DBSPEC_TOKEN_CLASS_FUNCTION);
+    printf("highlight: %.*s is %s\n", (int)(classified.end - classified.start), select_count + classified.start,
+           dbspec_token_class_name(classified.token_class));
+    dbspec_highlight_list_free(classes);
 
     /* Tokens for highlighting; with sql_mode ANSI_QUOTES "x" is an identifier. */
     DbspecProfile *ansi = NULL;

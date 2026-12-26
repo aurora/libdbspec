@@ -23,6 +23,7 @@ commands:
   keywords [WORD]             the keyword list for a server, or what WORD is (-e, -v)
   tokens                      the tokens of --sql / --file (-e, -v, --setting)
   split                       the statements (or batches) of --sql / --file a client sends (-e, -v, --setting)
+  highlight                   the class of every token of --sql / --file, context rules applied (-e, -v, --setting)
   query ID                    a query contract and the variant for a server (-e, -v); --param: the SQL with
                               inline parameters and its placeholders; --rows FILE: raw rows transformed
   operation ID                an operation's implementation for a server (-e, -v); --param: the statements
@@ -499,6 +500,25 @@ fn tokens(specs: &Specs, args: &Args) -> Run<()> {
     Ok(())
 }
 
+fn highlight(specs: &Specs, args: &Args) -> Run<()> {
+    let profile = profile(specs, args)?;
+    let sql = input(args)?;
+    if args.json {
+        print_json(&parse_json(&profile.highlight_json(&sql)?));
+        return Ok(());
+    }
+    for c in profile.highlight(&sql)? {
+        println!(
+            "{:>6}-{:<6} {:<19} {:?}",
+            c.start,
+            c.end,
+            c.class.as_str(),
+            &sql[c.start..c.end]
+        );
+    }
+    Ok(())
+}
+
 fn split(specs: &Specs, args: &Args) -> Run<()> {
     let profile = profile(specs, args)?;
     let sql = input(args)?;
@@ -760,6 +780,7 @@ fn run(args: &Args) -> Run<()> {
         "keywords" => keywords(&specs, args),
         "tokens" => tokens(&specs, args),
         "split" => split(&specs, args),
+        "highlight" => highlight(&specs, args),
         "query" => query(&specs, args),
         "operation" => operation(&specs, args),
         "detect" => detect(&specs, args),

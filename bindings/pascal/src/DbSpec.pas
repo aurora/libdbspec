@@ -56,9 +56,18 @@ type
     { All capabilities with notes, the keyword lists. }
     function Json: string;
     function Tokens(const Sql: string): TDbTokenArray;
-    function Split(const Sql: string): TDbUnitArray;
+    { The units to send. Terminator: the one in effect at the start of Sql (a unit's Terminator, to split again
+      from that unit's start); '' for the dialect's. }
+    function Split(const Sql: string; const Terminator: string = ''): TDbUnitArray;
+    { The index of the last unit of Split(Sql) that starts at or before Index (0-based, in the string's unit): the
+      statement under the cursor; -1 before the first unit. }
+    function UnitAt(const Sql: string; Index: NativeUInt; const Terminator: string = ''): Integer;
+    { Every token but whitespace with its class for highlighting, the dialect's context rules applied. An editor
+      classifies again from the start of the unit a change is in, with that unit's Terminator (ADR-0005). }
+    function Highlight(const Sql: string; const Terminator: string = ''): TDbClassifiedTokenArray;
     function TokensJson(const Sql: string): string;
     function SplitJson(const Sql: string): string;
+    function HighlightJson(const Sql: string): string;
     { Quoted for the dialect and the session settings; raises (DBSPEC_STATUS_INVALID_VALUE) rather than change a
       value the dialect cannot write. }
     function QuoteIdentifier(const Name: string): string;
@@ -113,6 +122,9 @@ type
 
 { The library's version ('0.1.0'). Loads the library. }
 function DbSpecVersion: string;
+
+{ database-specs' name of a token class ('keyword.reserved'). Loads the library. }
+function TokenClassName(C: TDbTokenClass): string;
 
 implementation
 
@@ -231,6 +243,28 @@ begin
   if (V < Ord(Low(TDbUnitKind))) or (V > Ord(High(TDbUnitKind))) then
     Unexpected('unit kind', V);
   Result := TDbUnitKind(V);
+end;
+
+function ToTokenClass(V: Int32): TDbTokenClass;
+begin
+  if (V < Ord(Low(TDbTokenClass))) or (V > Ord(High(TDbTokenClass))) then
+    Unexpected('token class', V);
+  Result := TDbTokenClass(V);
+end;
+
+function TokenClassName(C: TDbTokenClass): string;
+begin
+  DbSpecLoad;
+  Result := FromUtf8(dbspec_token_class_name(Ord(C)));
+end;
+
+{ nil for '' (the dialect's terminator). }
+function TerminatorPtr(const U: UTF8String): PAnsiChar;
+begin
+  if U = '' then
+    Result := nil
+  else
+    Result := PAnsiChar(U);
 end;
 
 function ToCellKind(V: Int32): TDbCellKind;
@@ -419,9 +453,11 @@ var
   List: PDbspecTokenList;
   I, N: dbspec_size_t;
   T: DbspecToken;
+  X: TDbIndexer;
 begin
   Result := nil;
   U := ToUtf8(Sql);
+  InitIndexer(X, U);
   Check(dbspec_profile_tokens(FHandle, SqlPtr(U), Length(U), @List));
   try
     N := dbspec_token_list_len(List);
@@ -434,6 +470,8 @@ begin
       Result[I].Kind := ToTokenKind(T.kind);
       Result[I].StartByte := T.start;
       Result[I].EndByte := T.end_;
+      Result[I].StartIndex := IndexOf(X, T.start);
+      Result[I].EndIndex := IndexOf(X, T.end_);
       Result[I].Text := FromUtf8(PAnsiChar(U) + T.start, T.end_ - T.start);
       Result[I].Sub := FromUtf8(T.sub);
       Result[I].Unterminated := T.unterminated;
@@ -450,16 +488,21 @@ begin
   end;
 end;
 
-function TDbProfile.Split(const Sql: string): TDbUnitArray;
+function TDbProfile.Split(const Sql: string; const Terminator: string): TDbUnitArray;
 var
-  U: UTF8String;
+  U, Term: UTF8String;
   List: PDbspecUnitList;
-  I, N: dbspec_size_t;
+  I, N, K: dbspec_size_t;
   S: DbspecUnit;
+  Info: DbspecUnitInfo;
+  Setting: PAnsiChar;
+  X: TDbIndexer;
 begin
   Result := nil;
   U := ToUtf8(Sql);
-  Check(dbspec_profile_split(FHandle, SqlPtr(U), Length(U), @List));
+  Term := ToUtf8(Terminator);
+  InitIndexer(X, U);
+  Check(dbspec_profile_split_from(FHandle, SqlPtr(U), Length(U), TerminatorPtr(Term), @List));
   try
     N := dbspec_unit_list_len(List);
     SetLength(Result, N);
@@ -471,13 +514,91 @@ begin
       Result[I].Kind := ToUnitKind(S.kind);
       Result[I].StartByte := S.start;
       Result[I].EndByte := S.end_;
+      Result[I].StartIndex := IndexOf(X, S.start);
+      Result[I].EndIndex := IndexOf(X, S.end_);
       Result[I].Sql := FromUtf8(PAnsiChar(U) + S.start, S.end_ - S.start);
       Result[I].HasRepeat := S.has_repeat;
       Result[I].Repeats := S.repeat_;
+      Check(dbspec_unit_list_info(List, I, @Info));
+      Result[I].Complete := Info.complete;
+      Result[I].Terminator := FromUtf8(Info.terminator);
+      SetLength(Result[I].ChangesSetting, Info.changes_setting_count);
+      if Info.changes_setting_count > 0 then
+        for K := 0 to Info.changes_setting_count - 1 do
+        begin
+          Check(dbspec_unit_list_changed_setting(List, I, K, @Setting));
+          Result[I].ChangesSetting[K] := FromUtf8(Setting);
+        end;
     end;
   finally
     dbspec_unit_list_free(List);
   end;
+end;
+
+function TDbProfile.UnitAt(const Sql: string; Index: NativeUInt; const Terminator: string): Integer;
+var
+  U, Term: UTF8String;
+  List: PDbspecUnitList;
+  Found: dbspec_size_t;
+  Status: DbspecStatus;
+begin
+  U := ToUtf8(Sql);
+  Term := ToUtf8(Terminator);
+  Check(dbspec_profile_split_from(FHandle, SqlPtr(U), Length(U), TerminatorPtr(Term), @List));
+  try
+    // the byte offset of the first Index string units
+    Status := dbspec_unit_list_find(List, Length(ToUtf8(Copy(Sql, 1, Index))), @Found);
+    if Status = DBSPEC_STATUS_NOT_FOUND then
+      Exit(-1);
+    Check(Status);
+    Result := Found;
+  finally
+    dbspec_unit_list_free(List);
+  end;
+end;
+
+function TDbProfile.Highlight(const Sql: string; const Terminator: string): TDbClassifiedTokenArray;
+var
+  U, Term: UTF8String;
+  List: PDbspecHighlightList;
+  I, N: dbspec_size_t;
+  T: DbspecClassifiedToken;
+  X: TDbIndexer;
+begin
+  Result := nil;
+  U := ToUtf8(Sql);
+  Term := ToUtf8(Terminator);
+  InitIndexer(X, U);
+  Check(dbspec_profile_highlight(FHandle, SqlPtr(U), Length(U), TerminatorPtr(Term), @List));
+  try
+    N := dbspec_highlight_list_len(List);
+    SetLength(Result, N);
+    if N = 0 then
+      Exit;
+    for I := 0 to N - 1 do
+    begin
+      Check(dbspec_highlight_list_get(List, I, @T));
+      Result[I].TokenClass := ToTokenClass(T.token_class);
+      Result[I].Kind := ToTokenKind(T.kind);
+      Result[I].StartByte := T.start;
+      Result[I].EndByte := T.end_;
+      Result[I].StartIndex := IndexOf(X, T.start);
+      Result[I].EndIndex := IndexOf(X, T.end_);
+      Result[I].Text := FromUtf8(PAnsiChar(U) + T.start, T.end_ - T.start);
+    end;
+  finally
+    dbspec_highlight_list_free(List);
+  end;
+end;
+
+function TDbProfile.HighlightJson(const Sql: string): string;
+var
+  U: UTF8String;
+  P: PAnsiChar;
+begin
+  U := ToUtf8(Sql);
+  Check(dbspec_profile_highlight_json(FHandle, SqlPtr(U), Length(U), @P));
+  Result := TakeString(P);
 end;
 
 function TDbProfile.TokensJson(const Sql: string): string;

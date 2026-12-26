@@ -146,6 +146,15 @@ pub struct Unit {
     /// The settings this unit changes for the session (`lexical.setting_changes`): run it, read the new value
     /// from the server and split the rest with a profile that has it.
     pub changes_setting: Vec<String>,
+    /// The terminator in effect at the unit's start (`$$` after `DELIMITER $$`): to lex or split again from there,
+    /// pass it to `split_from` / `highlight_from` (ADR-0005).
+    pub terminator: String,
+}
+
+/// The index of the last unit that starts at or before `offset` (bytes): the statement under the cursor. `None` if
+/// the offset is before the first unit.
+pub fn unit_at(units: &[Unit], offset: usize) -> Option<usize> {
+    units.iter().rposition(|u| u.start <= offset)
 }
 
 fn is_space(c: char) -> bool {
@@ -167,7 +176,7 @@ fn starts_with_word(sql: &str, i: usize, pattern: &str, case_insensitive: bool) 
         .char_indices()
         .nth(n)
         .map_or(sql.len(), |(k, _)| i + k);
-    if sql[i..].chars().count() < n {
+    if sql[i..end].chars().count() < n {
         return None;
     }
     let text = &sql[i..end];
@@ -597,10 +606,12 @@ impl<'s> Lexer<'s> {
         Some(tok)
     }
 
-    pub(crate) fn tokens(&self, sql: &str) -> Vec<Token<'s>> {
+    /// The tokens; `terminator`: the one in effect at the start (a client lexing again from a unit's start after a
+    /// `DELIMITER` command), else the dialect's.
+    pub(crate) fn tokens(&self, sql: &str, terminator: Option<&str>) -> Vec<Token<'s>> {
         let mut out: Vec<Token<'s>> = Vec::new();
         let mut i = 0;
-        let mut terminator = self.lex.terminator.clone();
+        let mut terminator = self.initial_terminator(terminator);
         let mut executable: Option<(usize, &'s str)> = None; // index of the open token, its close
         let mut state = LoopState {
             statement_start: true,
@@ -763,10 +774,16 @@ impl<'s> Lexer<'s> {
         out
     }
 
+    fn initial_terminator(&self, terminator: Option<&str>) -> String {
+        terminator
+            .filter(|t| !t.is_empty())
+            .map_or_else(|| self.lex.terminator.clone(), str::to_owned)
+    }
+
     /// The units a client sends: statements, or batches where the dialect has a batch separator.
-    pub(crate) fn split(&self, sql: &str) -> Vec<Unit> {
-        let tokens = self.tokens(sql);
-        Splitter::new(self, sql, &tokens).run()
+    pub(crate) fn split(&self, sql: &str, terminator: Option<&str>) -> Vec<Unit> {
+        let tokens = self.tokens(sql, terminator);
+        Splitter::new(self, sql, &tokens, self.initial_terminator(terminator)).run()
     }
 }
 
@@ -784,10 +801,12 @@ struct Splitter<'a, 's> {
     blocks: Vec<&'s Block>,
     batches: bool,
     version: Version,
+    /// The terminator in effect at the start.
+    terminator: String,
 }
 
 impl<'a, 's> Splitter<'a, 's> {
-    fn new(lexer: &Lexer<'s>, sql: &'a str, tokens: &'a [Token<'s>]) -> Self {
+    fn new(lexer: &Lexer<'s>, sql: &'a str, tokens: &'a [Token<'s>], terminator: String) -> Self {
         let batches = lexer.lex.batch_separator.is_some();
         let blocks = if batches {
             Vec::new()
@@ -809,6 +828,7 @@ impl<'a, 's> Splitter<'a, 's> {
             blocks,
             batches,
             version: lexer.version,
+            terminator,
         }
     }
 
@@ -838,12 +858,15 @@ impl<'a, 's> Splitter<'a, 's> {
         let mut statement_start = true;
         let mut skip = 0usize;
         let mut sig_pos = 0usize; // position in `sig` of the next significant token
+        let mut terminator = self.terminator.clone(); // in effect now
+        let mut unit_terminator = terminator.clone(); // in effect at the collected unit's start
 
         // The collected unit, if it has a body; `last`: the end of the input (a unit left open is incomplete).
         let flush = |current: &mut Vec<usize>,
                      open: bool,
                      repeat: Option<u64>,
                      last: bool,
+                     terminator: &str,
                      units: &mut Vec<Unit>| {
             let body = current.iter().any(|&k| !self.tokens[k].kind.trivia());
             if body {
@@ -861,6 +884,7 @@ impl<'a, 's> Splitter<'a, 's> {
                     repeat,
                     complete,
                     changes_setting: self.setting_changes(current),
+                    terminator: terminator.to_owned(),
                 });
             }
             current.clear();
@@ -876,7 +900,14 @@ impl<'a, 's> Splitter<'a, 's> {
                 if t.sub == Some(CommandEffect::DiscardsStatement.as_str()) {
                     current.clear();
                 } else {
-                    flush(&mut current, !stack.is_empty(), None, false, &mut units);
+                    flush(
+                        &mut current,
+                        !stack.is_empty(),
+                        None,
+                        false,
+                        &unit_terminator,
+                        &mut units,
+                    );
                 }
                 units.push(Unit {
                     kind: UnitKind::ClientCommand,
@@ -885,6 +916,7 @@ impl<'a, 's> Splitter<'a, 's> {
                     repeat: None,
                     complete: true,
                     changes_setting: Vec::new(),
+                    terminator: terminator.clone(),
                 });
                 stack.clear();
                 words.clear();
@@ -898,11 +930,24 @@ impl<'a, 's> Splitter<'a, 's> {
                 _ => None,
             };
             if let Some(repeat) = boundary {
-                flush(&mut current, !stack.is_empty(), repeat, false, &mut units);
+                flush(
+                    &mut current,
+                    !stack.is_empty(),
+                    repeat,
+                    false,
+                    &unit_terminator,
+                    &mut units,
+                );
+                if let Some(new) = &t.terminator {
+                    terminator = new.clone();
+                }
                 stack.clear();
                 words.clear();
                 statement_start = true;
                 continue;
+            }
+            if current.is_empty() {
+                unit_terminator = terminator.clone();
             }
             current.push(idx);
             if !significant || self.batches {
@@ -978,7 +1023,14 @@ impl<'a, 's> Splitter<'a, 's> {
             statement_start = stack.last().is_some_and(|o| o.statement_block)
                 && self.lex.statement_start_after.contains(&word);
         }
-        flush(&mut current, !stack.is_empty(), None, true, &mut units);
+        flush(
+            &mut current,
+            !stack.is_empty(),
+            None,
+            true,
+            &unit_terminator,
+            &mut units,
+        );
         units
     }
 

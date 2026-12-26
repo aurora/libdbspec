@@ -15,7 +15,7 @@
 #define DBSPEC_ABI_VERSION_MAJOR 0
 
 // Minor version of the C ABI. Grows when functions are added within one major version.
-#define DBSPEC_ABI_VERSION_MINOR 7
+#define DBSPEC_ABI_VERSION_MINOR 8
 
 // Status code returned by every fallible C function. `0` is success.
 //
@@ -156,6 +156,46 @@ typedef int32_t DbspecUnitKind;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
+// The class of a token for highlighting (database-specs README, "Highlighting"; `dbspec_token_class_name` gives
+// its name there). Since ABI 0.8.
+enum DbspecTokenClass
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  DBSPEC_TOKEN_CLASS_KEYWORD_RESERVED = 0,
+  DBSPEC_TOKEN_CLASS_KEYWORD_NONRESERVED = 1,
+  // A data type at a type position.
+  DBSPEC_TOKEN_CLASS_TYPE = 2,
+  // A function call.
+  DBSPEC_TOKEN_CLASS_FUNCTION = 3,
+  DBSPEC_TOKEN_CLASS_IDENTIFIER = 4,
+  DBSPEC_TOKEN_CLASS_IDENTIFIER_QUOTED = 5,
+  DBSPEC_TOKEN_CLASS_STRING = 6,
+  DBSPEC_TOKEN_CLASS_NUMBER = 7,
+  DBSPEC_TOKEN_CLASS_COMMENT_LINE = 8,
+  DBSPEC_TOKEN_CLASS_COMMENT_BLOCK = 9,
+  DBSPEC_TOKEN_CLASS_COMMENT_HINT = 10,
+  // An executable comment's markers (its content is SQL), or the whole comment where its version does not apply.
+  DBSPEC_TOKEN_CLASS_COMMENT_EXECUTABLE = 11,
+  DBSPEC_TOKEN_CLASS_OPERATOR = 12,
+  DBSPEC_TOKEN_CLASS_PUNCTUATION = 13,
+  DBSPEC_TOKEN_CLASS_PARAMETER = 14,
+  DBSPEC_TOKEN_CLASS_VARIABLE = 15,
+  // A client command, `DELIMITER`, a batch separator.
+  DBSPEC_TOKEN_CLASS_CLIENT_COMMAND = 16,
+  // A string, quoted identifier or comment left open at the end of the input.
+  DBSPEC_TOKEN_CLASS_UNTERMINATED = 17,
+  DBSPEC_TOKEN_CLASS_UNKNOWN = 18,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum DbspecTokenClass DbspecTokenClass;
+#else
+typedef int32_t DbspecTokenClass;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
 // How a driver writes placeholders (`dbspec_query_bind`).
 typedef enum DbspecPlaceholderKind {
   // The text alone (`?`); values in order of occurrence, a name used twice twice.
@@ -186,6 +226,9 @@ typedef enum DbspecOperationMethod {
 
 // The SQL in a driver's placeholder style and the parameter names in the order the driver takes the values.
 typedef struct DbspecBoundQuery DbspecBoundQuery;
+
+// The classified tokens of an input (`dbspec_profile_highlight`). Immutable.
+typedef struct DbspecHighlightList DbspecHighlightList;
 
 // An operation for one server: the implementation that applies (`dbspec_profile_operation`). Immutable; keeps
 // the bundle alive.
@@ -256,6 +299,28 @@ typedef struct DbspecUnit {
   bool has_repeat;
   uint64_t repeat;
 } DbspecUnit;
+
+// What `DbspecUnit` does not hold (`dbspec_unit_list_info`). Since ABI 0.8.
+typedef struct DbspecUnitInfo {
+  // False only for the last unit, when the script ends inside a block or an unterminated quote or comment.
+  bool complete;
+  // How many settings the unit changes for the session (`dbspec_unit_list_changed_setting`): run it, read the
+  // new value and use `dbspec_profile_with_setting` for the units after it.
+  size_t changes_setting_count;
+  // The terminator in effect at the unit's start, for `dbspec_profile_split_from` /
+  // `dbspec_profile_highlight`. Valid until the list is freed.
+  const char *terminator;
+} DbspecUnitInfo;
+
+// A classified token: bytes `start..end` of the input (a batch separator without the whitespace around it).
+// Since ABI 0.8.
+typedef struct DbspecClassifiedToken {
+  DbspecTokenClass token_class;
+  // The lexer's kind of the token.
+  DbspecTokenKind kind;
+  size_t start;
+  size_t end;
+} DbspecClassifiedToken;
 
 // A query or operation parameter, as text (read per the parameter's type or kind: integers in decimal;
 // booleans `1`/`0` for queries, `true`/`false` for operations).
@@ -528,7 +593,7 @@ DbspecStatus dbspec_profile_tokens_json(const struct DbspecProfile *profile,
                                         char **out);
 
 // The units as JSON, like `dbspecs show split --json` (its `units` array): `[{"kind", "start", "end", "text",
-// "repeat"?}]`, offsets in bytes.
+// "repeat"?, "complete"?: false, "changes_setting"?: [setting]}]`, offsets in bytes.
 //
 // On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
 //
@@ -538,6 +603,95 @@ DbspecStatus dbspec_profile_split_json(const struct DbspecProfile *profile,
                                        const char *sql,
                                        size_t len,
                                        char **out);
+
+// `dbspec_profile_split` with the terminator in effect at the start of `sql`: a unit's terminator
+// (`dbspec_unit_list_info`), to split again from that unit's start (ADR-0005). NULL or "" is the dialect's.
+// Since ABI 0.8.
+//
+// # Safety
+// As `dbspec_profile_split`; `terminator` NULL or a NUL-terminated string.
+DbspecStatus dbspec_profile_split_from(const struct DbspecProfile *profile,
+                                       const char *sql,
+                                       size_t len,
+                                       const char *terminator,
+                                       struct DbspecUnitList **out);
+
+// More about unit number `index`, written to `*out`.
+//
+// # Safety
+// `list` must be NULL or a live list; `out` NULL or valid for writes.
+DbspecStatus dbspec_unit_list_info(const struct DbspecUnitList *list,
+                                   size_t index,
+                                   struct DbspecUnitInfo *out);
+
+// The name of setting number `k` that unit `index` changes (`sql_mode`), in `*out`; valid until the list is freed.
+//
+// # Safety
+// `list` must be NULL or a live list; `out` NULL or valid for writes.
+DbspecStatus dbspec_unit_list_changed_setting(const struct DbspecUnitList *list,
+                                              size_t index,
+                                              size_t k,
+                                              const char **out);
+
+// The index of the last unit that starts at or before byte `offset`: the statement under the cursor. Fails with
+// `DBSPEC_STATUS_NOT_FOUND` when the offset is before the first unit (or the list is empty); `*index` is then 0.
+//
+// # Safety
+// `list` must be NULL or a live list; `index` NULL or valid for writes.
+DbspecStatus dbspec_unit_list_find(const struct DbspecUnitList *list,
+                                   size_t offset,
+                                   size_t *index);
+
+// database-specs' name of a token class (`keyword.reserved`); NULL for a value that is no class. The string is
+// static. Since ABI 0.8.
+const char *dbspec_token_class_name(int32_t token_class);
+
+// Every token but whitespace of `len` bytes of UTF-8 SQL at `sql`, with its class for highlighting, the
+// dialect's context rules applied (database-specs README, "Highlighting"). `terminator`: the one in effect at the
+// start of `sql` (a unit's, `dbspec_unit_list_info`), NULL or "" for the dialect's; an editor classifies again from
+// the start of the unit a change is in (ADR-0005). Since ABI 0.8.
+//
+// On success `*out` receives a list to free with `dbspec_highlight_list_free`; on failure it is set to NULL.
+//
+// # Safety
+// As `dbspec_profile_tokens`; `terminator` NULL or a NUL-terminated string.
+DbspecStatus dbspec_profile_highlight(const struct DbspecProfile *profile,
+                                      const char *sql,
+                                      size_t len,
+                                      const char *terminator,
+                                      struct DbspecHighlightList **out);
+
+// The number of tokens in a list; 0 for NULL.
+//
+// # Safety
+// `list` must be NULL or a live list.
+size_t dbspec_highlight_list_len(const struct DbspecHighlightList *list);
+
+// Token number `index` (from 0), copied to `*out`.
+//
+// # Safety
+// `list` must be NULL or a live list; `out` NULL or valid for writes.
+DbspecStatus dbspec_highlight_list_get(const struct DbspecHighlightList *list,
+                                       size_t index,
+                                       struct DbspecClassifiedToken *out);
+
+// Frees a highlight list. NULL is ignored.
+//
+// # Safety
+// `list` must be NULL or a list from `dbspec_profile_highlight` that has not been freed.
+void dbspec_highlight_list_free(struct DbspecHighlightList *list);
+
+// The classified tokens as JSON, like `dbspecs show highlight --json` (its `tokens`): `[{"class", "start",
+// "end", "text"}]`, offsets in bytes. Since ABI 0.8.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// As `dbspec_profile_tokens`.
+DbspecStatus dbspec_profile_highlight_json(const struct DbspecProfile *profile,
+                                           const char *sql,
+                                           size_t len,
+                                           char **out);
 
 // `name` as a quoted identifier of this server's dialect and session settings (database-specs README,
 // "Queries and templates"). Fails with `INVALID_VALUE` where the dialect cannot write it.

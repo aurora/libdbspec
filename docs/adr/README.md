@@ -11,6 +11,7 @@ Template: Status · Context · Decision · Consequences · Alternatives · Relat
 | [0002](0002-lexer-from-a-machine-readable-lexical-spec.md) | A lexer from a machine-readable lexical spec (bundle format 3 first) | Accepted |
 | [0003](0003-releases-with-prebuilt-libraries-and-the-bundle.md) | Releases with prebuilt libraries and the bundle | Accepted |
 | [0004](0004-code-completion-context-from-the-library-schema-from-the-client.md) | Code completion: the context from the library, the schema from the client | Proposed |
+| [0005](0005-editor-api-reclassify-from-a-unit-boundary.md) | Editor API: classify again from a unit boundary, not line by line | Accepted |
 
 ## Numbering
 

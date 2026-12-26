@@ -108,9 +108,9 @@ for (size_t i = 0; i < dbspec_unit_list_len(units); i++) {
 }
 dbspec_unit_list_free(units);
 
-DbspecTokenList *tokens = NULL;             /* for highlighting: kind, byte offsets, sub-kind */
-dbspec_profile_tokens(session, text, strlen(text), &tokens);
-/* dbspec_token_list_len / dbspec_token_list_get / dbspec_token_list_free */
+DbspecHighlightList *classes = NULL;        /* for highlighting: class, lexer kind, byte offsets */
+dbspec_profile_highlight(session, text, strlen(text), NULL, &classes);
+/* dbspec_highlight_list_len / _get / _free; dbspec_token_class_name(c.token_class) -> "keyword.reserved" */
 ```
 
 The lexer never fails on SQL: an unterminated string or comment runs to the end of the input and is flagged.
@@ -119,7 +119,17 @@ Input must be UTF-8. JSON forms: `dbspec_profile_tokens_json`, `dbspec_profile_s
 sqlite3's `.tables`) are tokens and units of kind `CLIENT_COMMAND` (ABI 0.7), never sent. The JSON form of a unit also
 says `"complete": false` for an unfinished last unit (the script ends inside a block, string or comment) and
 `"changes_setting": [...]` for a unit that changes a setting the lexical rules depend on (`SET sql_mode = ...`): run
-it, read the value back and split the rest with `dbspec_profile_with_setting`. The rules (blocks such as `BEGIN ATOMIC ... END`, executable comments, `DELIMITER`,
+it, read the value back and split the rest with `dbspec_profile_with_setting`. The same is in the C form with
+`dbspec_unit_list_info` (ABI 0.8): `complete`, the changed settings and the **terminator in effect at the unit's
+start**; `dbspec_unit_list_find` gives the unit under a cursor offset.
+
+**Highlighting** (ABI 0.8): `dbspec_profile_highlight` gives every token but whitespace a class (`DbspecTokenClass`,
+database-specs' names: `keyword.reserved`, `type`, `function`, `identifier`, `comment.executable`, ...), the dialect's
+context rules and the version's type and function lists applied; `dbspec_profile_highlight_json` is the format of
+`dbspecs show highlight`. The rules look at the whole statement (`INT` in a `CREATE TABLE` column list is `type`), so an
+editor does not keep a state per line: it classifies again from the start of the unit a change is in, passing that
+unit's terminator (`dbspec_profile_highlight` / `dbspec_profile_split_from`), and maps the tokens to its lines
+([ADR-0005](docs/adr/0005-editor-api-reclassify-from-a-unit-boundary.md)). The rules (blocks such as `BEGIN ATOMIC ... END`, executable comments, `DELIMITER`,
 `GO`) come from the bundle: database-specs' README, "Lexing and splitting";
 [ADR-0002](docs/adr/0002-lexer-from-a-machine-readable-lexical-spec.md).
 
@@ -227,6 +237,7 @@ DBSPEC_UPDATE_HEADER=1 cargo test --test header   # regenerate include/dbspec.h 
 scripts/update-detection-fixtures.py ../database-specs   # detection cases from real servers (after dbspecs test)
 scripts/update-profile-fixtures.py ../database-specs     # capability / keyword answers of dbspecs show
 scripts/update-lexer-fixtures.py ../database-specs       # tokens / statements of dbspecs show tokens / split
+scripts/update-highlight-fixtures.py ../database-specs   # token classes of dbspecs show highlight (context rules)
 scripts/update-query-fixtures.py ../database-specs       # queries, placeholders, transforms, quoting (reference)
 scripts/update-operation-fixtures.py ../database-specs   # rendered operation statements of dbspecs show operation
 cargo build --release --target x86_64-pc-windows-gnu   # Win64 (needs MinGW-w64)

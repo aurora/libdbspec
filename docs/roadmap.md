@@ -59,9 +59,14 @@ Done: `v0.1.0` (C ABI 0.6). Still open: an explicit runtime build option in data
   own words, not copied from the manuals.
 - **Context rules** as data where the lexer alone cannot decide (a non-reserved word followed by `(`, a keyword after
   `.`), applied by generic code.
-- **Line by line:** `highlight(line, state_in) -> tokens, state_out` for editors such as SynEdit, which keep one
-  integer per line. The state carries strings (a `DELIMITER $$`, a dollar-quote tag), so it is an id into a table the
-  profile keeps (interned, comparable by value), not a struct.
+- ~~Line by line~~: superseded by [ADR-0005](adr/0005-editor-api-reclassify-from-a-unit-boundary.md): the context
+  rules look at the whole statement, so an editor classifies again from the start of the changed unit with that
+  unit's terminator.
+
+Done (ABI 0.8): token classes with the context rules, type and function lists (`dbspec_profile_highlight`,
+conformant with `dbspecs show highlight`), and from step 1: complete / unfinished tail, client commands, setting
+changes, the terminator per unit, the unit at an offset. Still open in step 1: line and column (the client has the
+lines; the Pascal binding gives offsets in its string unit).
 
 ## 2a. Code completion, level 1
 

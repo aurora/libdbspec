@@ -19,6 +19,18 @@ function FromUtf8(P: PAnsiChar): string; overload;
 { Len bytes of UTF-8 at P as a Pascal string. }
 function FromUtf8(P: PAnsiChar; Len: NativeUInt): string; overload;
 
+type
+  { Turns byte offsets into a UTF-8 text into indexes (0-based) of the string FromUtf8 makes of it: bytes where
+    string holds UTF-8, UTF-16 code units in Delphi. Offsets must be at character boundaries; asking in increasing
+    order costs one pass over the text. }
+  TDbIndexer = record
+    Text: PAnsiChar;
+    LastByte, LastIndex: NativeUInt;
+  end;
+
+procedure InitIndexer(out X: TDbIndexer; const U: UTF8String);
+function IndexOf(var X: TDbIndexer; ByteOffset: NativeUInt): NativeUInt;
+
 implementation
 
 uses
@@ -46,6 +58,29 @@ begin
 {$ELSE}
   SetString(Raw, P, Len);
   Result := string(UTF8Decode(Raw));
+{$ENDIF}
+end;
+
+procedure InitIndexer(out X: TDbIndexer; const U: UTF8String);
+begin
+  X.Text := PAnsiChar(U);
+  X.LastByte := 0;
+  X.LastIndex := 0;
+end;
+
+function IndexOf(var X: TDbIndexer; ByteOffset: NativeUInt): NativeUInt;
+begin
+{$IFDEF DBSPEC_STRING_IS_UTF8}
+  Result := ByteOffset;
+{$ELSE}
+  if ByteOffset < X.LastByte then
+  begin
+    X.LastByte := 0;
+    X.LastIndex := 0;
+  end;
+  Inc(X.LastIndex, Length(FromUtf8(X.Text + X.LastByte, ByteOffset - X.LastByte)));
+  X.LastByte := ByteOffset;
+  Result := X.LastIndex;
 {$ENDIF}
 end;
 

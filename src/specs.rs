@@ -8,6 +8,10 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::highlight::{
+    ContextDoc, FunctionList, FunctionListDoc, HighlightRules, SyntaxDoc, TypeList, TypeListDoc,
+    grammar_keywords,
+};
 use crate::lexical::{Lexical, LexicalDoc};
 use crate::operation::{Operation, OperationDoc};
 use crate::profile::Support;
@@ -31,6 +35,12 @@ pub struct Specs {
     /// Query contracts by id.
     pub(crate) queries: BTreeMap<String, Query>,
     pub(crate) operations: BTreeMap<String, Operation>,
+    /// Highlighting context rules by dialect (lexical id).
+    pub(crate) contexts: BTreeMap<String, HighlightRules>,
+    pub(crate) type_lists: BTreeMap<String, TypeList>,
+    pub(crate) function_lists: BTreeMap<String, FunctionList>,
+    /// Keywords of each engine's grammars (`syntax`), for the context rules.
+    pub(crate) grammar_keywords: BTreeMap<String, HashSet<String>>,
 }
 
 /// What the library keeps of an engine.
@@ -108,6 +118,14 @@ struct BundleDoc {
     queries: BTreeMap<String, QueryDoc>,
     #[serde(default)]
     operations: BTreeMap<String, OperationDoc>,
+    #[serde(default)]
+    context: BTreeMap<String, ContextDoc>,
+    #[serde(default)]
+    types: BTreeMap<String, TypeListDoc>,
+    #[serde(default)]
+    functions: BTreeMap<String, FunctionListDoc>,
+    #[serde(default)]
+    syntax: BTreeMap<String, SyntaxDoc>,
 }
 
 #[derive(Deserialize, Default)]
@@ -296,8 +314,27 @@ impl Specs {
             .into_iter()
             .map(|(id, o)| Ok((id.clone(), Operation::from_doc(&id, o)?)))
             .collect::<Result<_>>()?;
+        let contexts = doc
+            .context
+            .into_iter()
+            .map(|(id, c)| Ok((id.clone(), HighlightRules::from_doc(&id, c)?)))
+            .collect::<Result<_>>()?;
+        let type_lists = doc
+            .types
+            .into_iter()
+            .map(|(id, t)| Ok((id.clone(), TypeList::from_doc(&id, t)?)))
+            .collect::<Result<_>>()?;
+        let function_lists = doc
+            .functions
+            .into_iter()
+            .map(|(id, f)| Ok((id.clone(), FunctionList::from_doc(&id, f)?)))
+            .collect::<Result<_>>()?;
         Ok(Specs {
             format_version,
+            contexts,
+            type_lists,
+            function_lists,
+            grammar_keywords: grammar_keywords(doc.syntax),
             engines,
             protocols,
             capabilities,
@@ -418,8 +455,8 @@ mod tests {
     #[test]
     fn skips_sections_it_does_not_read() {
         // Large or deeply nested unknown sections are skipped, whatever their shape.
-        let bundle = br#"{"verification": {"a": [[[{"b": null}]]], "c": "x"}, "syntax": [1, "two", {}],
-            "format_version": 3, "engines": {"e": {"name": "E"}}, "functions": {"f": {"signatures": []}}}"#;
+        let bundle = br#"{"verification": {"a": [[[{"b": null}]]], "c": "x"}, "errors": [1, "two", {}],
+            "format_version": 3, "engines": {"e": {"name": "E"}}, "statements": {"f": {"forms": []}}}"#;
         let specs = Specs::from_bytes(bundle).unwrap();
         assert_eq!(specs.engine_ids(), ["e"]);
     }

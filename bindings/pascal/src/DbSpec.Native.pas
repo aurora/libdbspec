@@ -19,7 +19,7 @@ uses
 const
   { The ABI version this unit was written against (DBSPEC_ABI_VERSION_MAJOR / _MINOR in the header). }
   DBSPEC_ABI_VERSION_MAJOR = 0;
-  DBSPEC_ABI_VERSION_MINOR = 7;
+  DBSPEC_ABI_VERSION_MINOR = 8;
 
   { Default file name of the library. Override with DbSpecLibraryName or the DBSPEC_LIBRARY environment
     variable. }
@@ -83,6 +83,27 @@ const
   DBSPEC_UNIT_KIND_BATCH = 1;
   DBSPEC_UNIT_KIND_CLIENT_COMMAND = 2;
 
+  { DbspecTokenClass }
+  DBSPEC_TOKEN_CLASS_KEYWORD_RESERVED = 0;
+  DBSPEC_TOKEN_CLASS_KEYWORD_NONRESERVED = 1;
+  DBSPEC_TOKEN_CLASS_TYPE = 2;
+  DBSPEC_TOKEN_CLASS_FUNCTION = 3;
+  DBSPEC_TOKEN_CLASS_IDENTIFIER = 4;
+  DBSPEC_TOKEN_CLASS_IDENTIFIER_QUOTED = 5;
+  DBSPEC_TOKEN_CLASS_STRING = 6;
+  DBSPEC_TOKEN_CLASS_NUMBER = 7;
+  DBSPEC_TOKEN_CLASS_COMMENT_LINE = 8;
+  DBSPEC_TOKEN_CLASS_COMMENT_BLOCK = 9;
+  DBSPEC_TOKEN_CLASS_COMMENT_HINT = 10;
+  DBSPEC_TOKEN_CLASS_COMMENT_EXECUTABLE = 11;
+  DBSPEC_TOKEN_CLASS_OPERATOR = 12;
+  DBSPEC_TOKEN_CLASS_PUNCTUATION = 13;
+  DBSPEC_TOKEN_CLASS_PARAMETER = 14;
+  DBSPEC_TOKEN_CLASS_VARIABLE = 15;
+  DBSPEC_TOKEN_CLASS_CLIENT_COMMAND = 16;
+  DBSPEC_TOKEN_CLASS_UNTERMINATED = 17;
+  DBSPEC_TOKEN_CLASS_UNKNOWN = 18;
+
   { DbspecPlaceholderKind }
   DBSPEC_PLACEHOLDER_KIND_POSITIONAL = 0;
   DBSPEC_PLACEHOLDER_KIND_NUMBERED = 1;
@@ -109,6 +130,7 @@ type
   DbspecKeyword = Int32;
   DbspecTokenKind = Int32;
   DbspecUnitKind = Int32;
+  DbspecTokenClass = Int32;
   DbspecPlaceholderKind = Int32;
   DbspecCellKind = Int32;
   DbspecOperationMethod = Int32;
@@ -129,6 +151,7 @@ type
   PDbspecStatementList = Pointer;
   PDbspecTokenList = Pointer;
   PDbspecUnitList = Pointer;
+  PDbspecHighlightList = Pointer;
   PPDbspecSpecs = ^PDbspecSpecs;
   PPDbspecProfile = ^PDbspecProfile;
   PPDbspecQuery = ^PDbspecQuery;
@@ -138,6 +161,7 @@ type
   PPDbspecStatementList = ^PDbspecStatementList;
   PPDbspecTokenList = ^PDbspecTokenList;
   PPDbspecUnitList = ^PDbspecUnitList;
+  PPDbspecHighlightList = ^PDbspecHighlightList;
 
   PDbspecDetected = ^DbspecDetected;
   DbspecDetected = record
@@ -170,6 +194,21 @@ type
     end_: dbspec_size_t;
     has_repeat: dbspec_bool;
     repeat_: UInt64;         { "repeat" in C }
+  end;
+
+  PDbspecUnitInfo = ^DbspecUnitInfo;
+  DbspecUnitInfo = record
+    complete: dbspec_bool;
+    changes_setting_count: dbspec_size_t;
+    terminator: PAnsiChar;
+  end;
+
+  PDbspecClassifiedToken = ^DbspecClassifiedToken;
+  DbspecClassifiedToken = record
+    token_class: DbspecTokenClass;
+    kind: DbspecTokenKind;
+    start: dbspec_size_t;
+    end_: dbspec_size_t;
   end;
 
   PDbspecParam = ^DbspecParam;
@@ -231,6 +270,23 @@ var
   dbspec_profile_tokens_json: function(profile: PDbspecProfile; sql: PAnsiChar; len: dbspec_size_t;
     out_: PPAnsiChar): DbspecStatus; cdecl;
   dbspec_profile_split_json: function(profile: PDbspecProfile; sql: PAnsiChar; len: dbspec_size_t;
+    out_: PPAnsiChar): DbspecStatus; cdecl;
+  dbspec_profile_split_from: function(profile: PDbspecProfile; sql: PAnsiChar; len: dbspec_size_t;
+    terminator: PAnsiChar; out_: PPDbspecUnitList): DbspecStatus; cdecl;
+  dbspec_unit_list_info: function(list: PDbspecUnitList; index: dbspec_size_t;
+    out_: PDbspecUnitInfo): DbspecStatus; cdecl;
+  dbspec_unit_list_changed_setting: function(list: PDbspecUnitList; index: dbspec_size_t; k: dbspec_size_t;
+    out_: PPAnsiChar): DbspecStatus; cdecl;
+  dbspec_unit_list_find: function(list: PDbspecUnitList; offset: dbspec_size_t;
+    index: Pdbspec_size_t): DbspecStatus; cdecl;
+  dbspec_token_class_name: function(token_class: Int32): PAnsiChar; cdecl;
+  dbspec_profile_highlight: function(profile: PDbspecProfile; sql: PAnsiChar; len: dbspec_size_t;
+    terminator: PAnsiChar; out_: PPDbspecHighlightList): DbspecStatus; cdecl;
+  dbspec_highlight_list_len: function(list: PDbspecHighlightList): dbspec_size_t; cdecl;
+  dbspec_highlight_list_get: function(list: PDbspecHighlightList; index: dbspec_size_t;
+    out_: PDbspecClassifiedToken): DbspecStatus; cdecl;
+  dbspec_highlight_list_free: procedure(list: PDbspecHighlightList); cdecl;
+  dbspec_profile_highlight_json: function(profile: PDbspecProfile; sql: PAnsiChar; len: dbspec_size_t;
     out_: PPAnsiChar): DbspecStatus; cdecl;
 
   dbspec_profile_quote_identifier: function(profile: PDbspecProfile; name: PAnsiChar;
@@ -399,6 +455,16 @@ begin
   Add('dbspec_unit_list_free', @@dbspec_unit_list_free);
   Add('dbspec_profile_tokens_json', @@dbspec_profile_tokens_json);
   Add('dbspec_profile_split_json', @@dbspec_profile_split_json);
+  Add('dbspec_profile_split_from', @@dbspec_profile_split_from);
+  Add('dbspec_unit_list_info', @@dbspec_unit_list_info);
+  Add('dbspec_unit_list_changed_setting', @@dbspec_unit_list_changed_setting);
+  Add('dbspec_unit_list_find', @@dbspec_unit_list_find);
+  Add('dbspec_token_class_name', @@dbspec_token_class_name);
+  Add('dbspec_profile_highlight', @@dbspec_profile_highlight);
+  Add('dbspec_highlight_list_len', @@dbspec_highlight_list_len);
+  Add('dbspec_highlight_list_get', @@dbspec_highlight_list_get);
+  Add('dbspec_highlight_list_free', @@dbspec_highlight_list_free);
+  Add('dbspec_profile_highlight_json', @@dbspec_profile_highlight_json);
   Add('dbspec_profile_quote_identifier', @@dbspec_profile_quote_identifier);
   Add('dbspec_profile_quote_string', @@dbspec_profile_quote_string);
   Add('dbspec_profile_query', @@dbspec_profile_query);

@@ -3,12 +3,14 @@
 //! `until` exclusive, the last matching entry wins, an engine or version without an entry is `unknown`) and
 //! "Keyword lists".
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::error::{Error, Result};
+use crate::highlight::{self, Catalog, ClassifiedToken, HighlightRules};
 use crate::lexer::{Lexer, Token, Unit};
 use crate::lexical::Lexical;
 use crate::specs::{KeywordList, Specs};
@@ -102,6 +104,8 @@ pub struct Profile<'s> {
     engine: &'s str,
     version: Version,
     settings: BTreeMap<String, String>,
+    /// The type and function lists for the version (highlighting), computed on first use; shared by clones.
+    catalog: Arc<OnceLock<Catalog>>,
 }
 
 impl Specs {
@@ -116,6 +120,7 @@ impl Specs {
             engine,
             version,
             settings: BTreeMap::new(),
+            catalog: Arc::new(OnceLock::new()),
         })
     }
 }
@@ -174,12 +179,18 @@ impl<'s> Profile<'s> {
     /// The tokens of `sql` (database-specs README, "Lexing and splitting"). Fails with `NotFound` when the
     /// engine has no lexical spec.
     pub fn tokens(&self, sql: &str) -> Result<Vec<Token<'_>>> {
-        Ok(self.lexer()?.tokens(sql))
+        Ok(self.lexer()?.tokens(sql, None))
     }
 
     /// The statements (or batches) of a script a client sends, in order.
     pub fn split(&self, sql: &str) -> Result<Vec<Unit>> {
-        Ok(self.lexer()?.split(sql))
+        self.split_from(sql, None)
+    }
+
+    /// `split` with the terminator in effect at the start of `sql` (a unit's `terminator`, ADR-0005); `None` or
+    /// empty: the dialect's.
+    pub fn split_from(&self, sql: &str, terminator: Option<&str>) -> Result<Vec<Unit>> {
+        Ok(self.lexer()?.split(sql, terminator))
     }
 
     /// The tokens as JSON, like `dbspecs show tokens --json` (its `tokens` array): `[{"kind", "start", "end",
@@ -198,6 +209,55 @@ impl<'s> Profile<'s> {
     pub fn split_json(&self, sql: &str) -> Result<String> {
         let units: Vec<Value> = self.split(sql)?.iter().map(|u| unit_json(sql, u)).collect();
         Ok(Value::Array(units).to_string())
+    }
+
+    /// Every token but whitespace with its class for highlighting (database-specs' README, "Highlighting"), the
+    /// context rules applied. Fails with `NotFound` when the engine has no lexical spec.
+    pub fn highlight(&self, sql: &str) -> Result<Vec<ClassifiedToken>> {
+        self.highlight_from(sql, None)
+    }
+
+    /// `highlight` with the terminator in effect at the start of `sql` (a unit's `terminator`, ADR-0005).
+    pub fn highlight_from(
+        &self,
+        sql: &str,
+        terminator: Option<&str>,
+    ) -> Result<Vec<ClassifiedToken>> {
+        let tokens = self.lexer()?.tokens(sql, terminator);
+        Ok(highlight::classify(self, sql, &tokens))
+    }
+
+    /// This profile sharing `catalog` (the C ABI keeps one per handle).
+    pub(crate) fn with_catalog(mut self, catalog: Arc<OnceLock<Catalog>>) -> Self {
+        self.catalog = catalog;
+        self
+    }
+
+    /// The classified tokens as JSON, like `dbspecs show highlight --json` (its `tokens`): `[{"class", "start",
+    /// "end", "text"}]`.
+    pub fn highlight_json(&self, sql: &str) -> Result<String> {
+        Ok(highlight::to_json(sql, &self.highlight(sql)?))
+    }
+
+    /// The context rules of the engine's dialect, if it has any.
+    pub(crate) fn highlight_rules(&self) -> Option<&'s HighlightRules> {
+        let lexical = self.specs.engines[self.engine].lexical.as_ref()?;
+        self.specs.contexts.get(lexical)
+    }
+
+    pub(crate) fn catalog(&self) -> &Catalog {
+        self.catalog.get_or_init(|| {
+            Catalog::new(
+                self.specs.type_lists.get(self.engine),
+                self.specs.function_lists.get(self.engine),
+                self.version,
+            )
+        })
+    }
+
+    /// The keywords of the engine's grammars.
+    pub(crate) fn grammar_keywords(&self) -> Option<&'s HashSet<String>> {
+        self.specs.grammar_keywords.get(self.engine)
     }
 
     /// The engine's display name (`MySQL`, ...).

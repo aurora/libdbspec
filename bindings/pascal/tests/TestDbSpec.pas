@@ -25,6 +25,8 @@ type
     procedure ProfileOutlivesTheSpecs;
     procedure SplitsADelimiterScript;
     procedure ClientCommandsAreUnitsOfTheirOwn;
+    procedure UnitsCarryTerminatorSettingsAndCompleteness;
+    procedure HighlightsWithContextRules;
     procedure TokensCarryVersionGateAndTerminator;
     procedure BatchSeparatorRepeatCount;
     procedure Utf8OffsetsAndText;
@@ -143,6 +145,51 @@ begin
   AssertEquals('SELECT 2', Units[3].Sql);
 end;
 
+procedure TDbSpecTests.UnitsCarryTerminatorSettingsAndCompleteness;
+var
+  Sql: string;
+  Units, Again: TDbUnitArray;
+begin
+  // dbspecs show split -e mariadb -v 11.4.5
+  Sql := 'SET sql_mode = ''ANSI_QUOTES'';' + #10 + 'DELIMITER $$' + #10 + 'SELECT 1$$' + #10 + 'SELECT ''x';
+  Units := FMariaDb.Split(Sql);
+  AssertEquals(3, Length(Units));
+  AssertEquals(1, Length(Units[0].ChangesSetting));
+  AssertEquals('sql_mode', Units[0].ChangesSetting[0]);
+  AssertEquals(';', Units[0].Terminator);
+  AssertTrue(Units[0].Complete);
+  AssertEquals('SELECT 1', Units[1].Sql);
+  AssertEquals('$$', Units[1].Terminator);
+  AssertEquals(0, Length(Units[1].ChangesSetting));
+  AssertFalse(Units[2].Complete);
+  AssertEquals(43, Units[1].StartByte);
+  AssertEquals(43, Units[1].StartIndex);  // ASCII: the same in every string unit
+  // Splitting again from unit 1 with its terminator gives the same units.
+  Again := FMariaDb.Split(Copy(Sql, Units[1].StartIndex + 1, MaxInt), Units[1].Terminator);
+  AssertEquals(2, Length(Again));
+  AssertEquals('SELECT 1', Again[0].Sql);
+  AssertEquals(1, FMariaDb.UnitAt(Sql, 45));
+  AssertEquals(0, FMariaDb.UnitAt(Sql, 0));
+  AssertEquals(-1, FMariaDb.UnitAt('  SELECT 1', 0));
+end;
+
+procedure TDbSpecTests.HighlightsWithContextRules;
+var
+  Tokens: TDbClassifiedTokenArray;
+begin
+  // dbspecs show highlight -e mariadb -v 11.4.5 --sql 'SELECT count(*) FROM t'
+  Tokens := FMariaDb.Highlight('SELECT count(*) FROM t');
+  AssertEquals(7, Length(Tokens));
+  AssertTrue(Tokens[0].TokenClass = tcKeywordReserved);
+  AssertEquals('count', Tokens[1].Text);
+  AssertTrue(Tokens[1].TokenClass = tcFunction);
+  AssertTrue(Tokens[6].TokenClass = tcIdentifier);
+  AssertEquals(21, Tokens[6].StartIndex);
+  AssertEquals('function', TokenClassName(tcFunction));
+  AssertEquals('keyword.reserved', TokenClassName(tcKeywordReserved));
+  AssertTrue(Pos('"class":"function"', FMariaDb.HighlightJson('SELECT count(*)')) > 0);
+end;
+
 procedure TDbSpecTests.TokensCarryVersionGateAndTerminator;
 var
   Ansi: TDbProfile;
@@ -231,6 +278,9 @@ begin
   AssertEquals(12, Tokens[4].StartByte);
   AssertEquals('x', Tokens[4].Text);
   AssertTrue(Tokens[2].Text = '''' + UUml + '''');
+  // StartIndex / EndIndex count the string's own units (bytes here, UTF-16 units in Delphi)
+  AssertEquals('x', Copy('SELECT ''' + UUml + ''' x', Tokens[4].StartIndex + 1, 1));
+  AssertEquals(Length('SELECT ''' + UUml + ''''), Tokens[2].EndIndex);
 end;
 
 procedure TDbSpecTests.QuotesForTheDialect;

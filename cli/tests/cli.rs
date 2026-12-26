@@ -98,6 +98,12 @@ fn tokens_and_split_match_the_library() {
         assert_eq!(json(&[&["tokens"], &args[..]].concat()), tokens, "{engine}");
         assert_eq!(json(&[&["split"], &args[..]].concat()), units, "{engine}");
         assert!(ok(&[&["split"], &args[..]].concat()).starts_with("-- "));
+        let classes: Value = serde_json::from_str(&profile.highlight_json(sql).unwrap()).unwrap();
+        assert_eq!(
+            json(&[&["highlight"], &args[..]].concat()),
+            classes,
+            "{engine}"
+        );
     }
 }
 

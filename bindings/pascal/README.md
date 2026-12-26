@@ -32,7 +32,10 @@ begin
   end;
   try
     if Profile.Capability('dml.returning') = dsUnknown then ...;   // unknown is never unsupported
-    for U in Profile.Split(Script) do Send(U.Sql);
+    for U in Profile.Split(Script) do
+      if U.Kind <> ukClientCommand then Send(U.Sql);       // \G, source: the client's, never sent
+    for T in Profile.Highlight(Line) do                    // T.TokenClass, T.StartIndex..T.EndIndex
+      Paint(T.StartIndex, T.EndIndex, Colour[T.TokenClass]);
     if Profile.TryOperation('ddl.add-column', Op) then
     try
       for Sql in Op.Render([DbParam('table', 'shop.orders'), DbParam('column', 'note'),
@@ -57,7 +60,9 @@ end;
   arrays copied before the call returns. All objects are immutable and may be shared between threads.
 - **Strings:** UTF-8 on the C side. With Free Pascal outside Windows a `string` is taken to hold UTF-8, as in
   Lazarus; elsewhere it is converted through `UnicodeString`. Token and unit offsets (`StartByte`, `EndByte`) are
-  bytes of the UTF-8 input; `Text` / `Sql` hold those bytes as a string.
+  bytes of the UTF-8 input; `Text` / `Sql` hold those bytes as a string. `StartIndex` / `EndIndex` are the same range
+  in the input string's own unit (0-based), computed from the string the binding makes of the bytes: bytes where
+  `string` holds UTF-8, UTF-16 code units in Delphi (the latter unverified).
 - **Compilers:** Free Pascal 3.2 (tested in CI); Delphi 10.4+ by the same rules as velopack-pas, unverified.
 
 Tests: `scripts/pascal-test.sh` (FPCUnit against the debug library and the bundle).
