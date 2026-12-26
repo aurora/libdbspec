@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "dbspec"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cbindgen",
  "regex",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "dbspec-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dbspec",
  "serde_json",
