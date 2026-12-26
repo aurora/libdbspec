@@ -15,7 +15,7 @@ use crate::query::{Query, QueryDoc};
 use crate::version::{Range, Version, parse_components};
 
 /// `format_version`s of the bundle this library implements (database-specs `BUNDLE-FORMAT.md`).
-pub const SUPPORTED_FORMAT_VERSIONS: &[u64] = &[3];
+pub const SUPPORTED_FORMAT_VERSIONS: &[u64] = &[3, 4, 5, 6, 7, 8];
 
 /// The loaded bundle. Immutable after loading; `Send + Sync`, so one instance can serve every thread.
 #[derive(Debug)]
@@ -396,8 +396,8 @@ mod tests {
     fn rejects_unknown_format_version() {
         let err = Specs::from_bytes(br#"{"format_version": 2, "engines": {}}"#).unwrap_err();
         assert!(matches!(err, Error::UnsupportedFormat { found: Some(2) }));
-        let err = Specs::from_bytes(br#"{"format_version": 4, "engines": {}}"#).unwrap_err();
-        assert!(matches!(err, Error::UnsupportedFormat { found: Some(4) }));
+        let err = Specs::from_bytes(br#"{"format_version": 9, "engines": {}}"#).unwrap_err();
+        assert!(matches!(err, Error::UnsupportedFormat { found: Some(9) }));
     }
 
     #[test]
@@ -409,8 +409,8 @@ mod tests {
     #[test]
     fn checks_the_format_before_the_structure() {
         // A newer format with a structure this library cannot read is an unsupported format, not a parse error.
-        let err = Specs::from_bytes(br#"{"engines": [1, 2], "format_version": 4}"#).unwrap_err();
-        assert!(matches!(err, Error::UnsupportedFormat { found: Some(4) }));
+        let err = Specs::from_bytes(br#"{"engines": [1, 2], "format_version": 9}"#).unwrap_err();
+        assert!(matches!(err, Error::UnsupportedFormat { found: Some(9) }));
         let err = Specs::from_bytes(br#"{"format_version": "3", "engines": {}}"#).unwrap_err();
         assert!(matches!(err, Error::UnsupportedFormat { found: None }));
     }

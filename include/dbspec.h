@@ -15,7 +15,7 @@
 #define DBSPEC_ABI_VERSION_MAJOR 0
 
 // Minor version of the C ABI. Grows when functions are added within one major version.
-#define DBSPEC_ABI_VERSION_MINOR 6
+#define DBSPEC_ABI_VERSION_MINOR 7
 
 // Status code returned by every fallible C function. `0` is success.
 //
@@ -124,6 +124,9 @@ enum DbspecTokenKind
   DBSPEC_TOKEN_KIND_DELIMITER_COMMAND = 13,
   // A client-side batch separator line (`GO`), with the line break before it; never sent to the server.
   DBSPEC_TOKEN_KIND_BATCH_SEPARATOR = 14,
+  // A command of the vendor's command-line client (`\\G`, `source f.sql`, `.tables`); `sub` is its effect
+  // (`ends-statement`, `discards-statement`, `other`). Never sent to the server. Since ABI 0.7.
+  DBSPEC_TOKEN_KIND_CLIENT_COMMAND = 15,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -142,6 +145,8 @@ enum DbspecUnitKind
   DBSPEC_UNIT_KIND_STATEMENT = 0,
   // A batch (dialects with a batch separator, such as T-SQL `GO`).
   DBSPEC_UNIT_KIND_BATCH = 1,
+  // A command of the vendor's command-line client; never sent to the server. Since ABI 0.7.
+  DBSPEC_UNIT_KIND_CLIENT_COMMAND = 2,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L

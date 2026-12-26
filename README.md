@@ -103,6 +103,7 @@ dbspec_profile_split(session, script, strlen(script), &units);
 for (size_t i = 0; i < dbspec_unit_list_len(units); i++) {
     DbspecUnit u;                           /* bytes u.start..u.end; DELIMITER / GO are consumed */
     dbspec_unit_list_get(units, i, &u);
+    if (u.kind == DBSPEC_UNIT_KIND_CLIENT_COMMAND) continue;   /* \G, source, .tables: the client's, not SQL */
     send(conn, script + u.start, u.end - u.start, u.has_repeat ? u.repeat : 1);
 }
 dbspec_unit_list_free(units);
@@ -114,7 +115,11 @@ dbspec_profile_tokens(session, text, strlen(text), &tokens);
 
 The lexer never fails on SQL: an unterminated string or comment runs to the end of the input and is flagged.
 Input must be UTF-8. JSON forms: `dbspec_profile_tokens_json`, `dbspec_profile_split_json` (the format of
-`dbspecs show tokens` / `split`). The rules (blocks such as `BEGIN ATOMIC ... END`, executable comments, `DELIMITER`,
+`dbspecs show tokens` / `split`). Commands of the vendors' command-line clients (`\G`, `source f.sql`, psql's `\x`,
+sqlite3's `.tables`) are tokens and units of kind `CLIENT_COMMAND` (ABI 0.7), never sent. The JSON form of a unit also
+says `"complete": false` for an unfinished last unit (the script ends inside a block, string or comment) and
+`"changes_setting": [...]` for a unit that changes a setting the lexical rules depend on (`SET sql_mode = ...`): run
+it, read the value back and split the rest with `dbspec_profile_with_setting`. The rules (blocks such as `BEGIN ATOMIC ... END`, executable comments, `DELIMITER`,
 `GO`) come from the bundle: database-specs' README, "Lexing and splitting";
 [ADR-0002](docs/adr/0002-lexer-from-a-machine-readable-lexical-spec.md).
 

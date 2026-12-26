@@ -4,7 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::lexical::{Block, Comment, CommentKind, EscapeKind, Lexical, Pattern, Quote};
+use crate::lexical::{
+    Block, ChangeForm, ChangeKind, CommandEffect, Comment, CommentKind, ConsoleCommand, EscapeKind,
+    Lexical, Pattern, Quote,
+};
 use crate::version::Version;
 
 /// What a token is.
@@ -31,6 +34,9 @@ pub enum TokenKind {
     DelimiterCommand,
     /// A client-side batch separator line (`GO`), with the line break before it.
     BatchSeparator,
+    /// A command of the vendor's command-line client (`\\G`, `source f.sql`, `.tables`); `sub` is its effect
+    /// (`ends-statement`, `discards-statement`, `other`). Never sent to the server.
+    ClientCommand,
 }
 
 impl TokenKind {
@@ -51,6 +57,7 @@ impl TokenKind {
             TokenKind::Terminator => "terminator",
             TokenKind::DelimiterCommand => "delimiter-command",
             TokenKind::BatchSeparator => "batch-separator",
+            TokenKind::ClientCommand => "client-command",
         }
     }
 
@@ -81,6 +88,8 @@ pub struct Token<'s> {
     pub terminator: Option<String>,
     /// `BatchSeparator`: the repeat count, if given.
     pub count: Option<u64>,
+    /// Strings and quoted identifiers: the content with the escapes applied (setting changes read it).
+    pub(crate) value: Option<String>,
 }
 
 impl<'s> Token<'s> {
@@ -94,6 +103,7 @@ impl<'s> Token<'s> {
             version: None,
             terminator: None,
             count: None,
+            value: None,
         }
     }
 
@@ -108,6 +118,8 @@ impl<'s> Token<'s> {
 pub enum UnitKind {
     Statement,
     Batch,
+    /// A command of the vendor's command-line client; never sent to the server.
+    ClientCommand,
 }
 
 impl UnitKind {
@@ -115,19 +127,25 @@ impl UnitKind {
         match self {
             UnitKind::Statement => "statement",
             UnitKind::Batch => "batch",
+            UnitKind::ClientCommand => "client-command",
         }
     }
 }
 
 /// A unit of a split script: `start..end` in the input (bytes), from its first to its last token that is not
 /// whitespace.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unit {
     pub kind: UnitKind,
     pub start: usize,
     pub end: usize,
     /// Batches: the separator's repeat count, if given.
     pub repeat: Option<u64>,
+    /// False only for the last unit, when the script ends inside a block or an unterminated quote or comment.
+    pub complete: bool,
+    /// The settings this unit changes for the session (`lexical.setting_changes`): run it, read the new value
+    /// from the server and split the rest with a profile that has it.
+    pub changes_setting: Vec<String>,
 }
 
 fn is_space(c: char) -> bool {
@@ -171,6 +189,39 @@ pub(crate) struct Lexer<'s> {
     numbers: Vec<&'s Pattern>,
     variables: Vec<&'s Pattern>,
     parameters: Vec<&'s Pattern>,
+    client_commands: Vec<&'s ConsoleCommand>,
+}
+
+/// What the token loop tracks between tokens.
+struct LoopState {
+    /// No significant token since the last statement boundary.
+    statement_start: bool,
+    /// Batch dialects: no significant token since the last batch separator.
+    batch_start: bool,
+}
+
+impl LoopState {
+    fn emit<'s>(&mut self, tok: Token<'s>, out: &mut Vec<Token<'s>>) {
+        match tok.kind {
+            TokenKind::BatchSeparator => self.batch_start = true,
+            TokenKind::ClientCommand => {}
+            k if !k.trivia() => self.batch_start = false,
+            _ => {}
+        }
+        match tok.kind {
+            TokenKind::Terminator | TokenKind::DelimiterCommand | TokenKind::BatchSeparator => {
+                self.statement_start = true
+            }
+            TokenKind::ClientCommand => {
+                if tok.sub != Some(CommandEffect::Other.as_str()) {
+                    self.statement_start = true;
+                }
+            }
+            k if !k.trivia() => self.statement_start = false,
+            _ => {}
+        }
+        out.push(tok);
+    }
 }
 
 impl<'s> Lexer<'s> {
@@ -215,6 +266,11 @@ impl<'s> Lexer<'s> {
             numbers: lex.numbers.iter().filter(|p| ok(&p.applies)).collect(),
             variables: lex.variables.iter().filter(|p| ok(&p.applies)).collect(),
             parameters: lex.parameters.iter().filter(|p| ok(&p.applies)).collect(),
+            client_commands: lex
+                .client_commands
+                .iter()
+                .filter(|c| ok(&c.applies))
+                .collect(),
         }
     }
 
@@ -225,23 +281,29 @@ impl<'s> Lexer<'s> {
         )
     }
 
-    /// From just after the opening delimiter: (end, unterminated).
-    fn read_quoted(&self, sql: &str, mut j: usize, q: &Quote) -> (usize, bool) {
+    /// From just after the opening delimiter: (end, unterminated), the content with escapes applied added to
+    /// `value`.
+    fn read_quoted(&self, sql: &str, mut j: usize, q: &Quote, value: &mut String) -> (usize, bool) {
         let (double, backslash) = self.escapes(q);
         let close = q.close.as_str();
         while j < sql.len() {
             if backslash && sql[j..].starts_with('\\') && j + 1 < sql.len() {
-                j = next_boundary(sql, j + 1);
+                let after = next_boundary(sql, j + 1);
+                value.push_str(&sql[j + 1..after]);
+                j = after;
                 continue;
             }
             if sql[j..].starts_with(close) {
                 if double && sql[j + close.len()..].starts_with(close) {
+                    value.push_str(close);
                     j += 2 * close.len();
                     continue;
                 }
                 return (j + close.len(), false);
             }
-            j = next_boundary(sql, j);
+            let next = next_boundary(sql, j);
+            value.push_str(&sql[j..next]);
+            j = next;
         }
         (sql.len(), true)
     }
@@ -278,12 +340,20 @@ impl<'s> Lexer<'s> {
                 let body = after + q.close.len();
                 let mut tok = Token::new(kind, i, sql.len()).sub(sub);
                 match sql[body..].find(delim) {
-                    Some(k) => tok.end = body + k + delim.len(),
-                    None => tok.unterminated = true,
+                    Some(k) => {
+                        tok.end = body + k + delim.len();
+                        tok.value = Some(sql[body..body + k].to_owned());
+                    }
+                    None => {
+                        tok.unterminated = true;
+                        tok.value = Some(sql[body..].to_owned());
+                    }
                 }
                 return Some(tok);
             }
-            let (mut end, mut unterminated) = self.read_quoted(sql, j + q.open.len(), q);
+            let mut value = String::new();
+            let (mut end, mut unterminated) =
+                self.read_quoted(sql, j + q.open.len(), q, &mut value);
             while q.continuation && !unterminated {
                 let k = sql[end..]
                     .char_indices()
@@ -292,10 +362,11 @@ impl<'s> Lexer<'s> {
                 if !sql[end..k].contains('\n') || !sql[k..].starts_with(q.open.as_str()) {
                     break;
                 }
-                (end, unterminated) = self.read_quoted(sql, k + q.open.len(), q);
+                (end, unterminated) = self.read_quoted(sql, k + q.open.len(), q, &mut value);
             }
             let mut tok = Token::new(kind, i, end).sub(sub);
             tok.unterminated = unterminated;
+            tok.value = Some(value);
             return Some(tok);
         }
         None
@@ -432,6 +503,71 @@ impl<'s> Lexer<'s> {
         sql[line..i].chars().all(is_space)
     }
 
+    /// A command of the vendor's command-line client at `i` (`statements.client_commands`): the longest form.
+    fn client_command(&self, sql: &str, i: usize, at_start: bool) -> Option<Token<'s>> {
+        let mut best: Option<(&'s ConsoleCommand, usize, usize)> = None; // command, form length (chars), form end
+        for &c in &self.client_commands {
+            if c.statement_start && !(at_start && Self::line_start(sql, i)) {
+                continue;
+            }
+            for form in &c.forms {
+                let Some(end) = starts_with_word(sql, i, form, c.case_insensitive) else {
+                    continue;
+                };
+                if c.word && first_char(sql, end).is_some_and(|a| !(is_space(a) || a == ';')) {
+                    continue;
+                }
+                let len = form.chars().count();
+                if best.is_none_or(|(_, l, _)| len > l) {
+                    best = Some((c, len, end));
+                }
+            }
+        }
+        let (c, _, form_end) = best?;
+        let mut end = form_end;
+        if c.line {
+            end = sql[form_end..]
+                .find('\n')
+                .map_or(sql.len(), |k| form_end + k);
+            while end > form_end && matches!(sql.as_bytes()[end - 1], b'\r' | b' ' | b'\t') {
+                end -= 1;
+            }
+        }
+        Some(Token::new(TokenKind::ClientCommand, i, end).sub(c.effect.as_str()))
+    }
+
+    /// Length in bytes of the operator `generic_operators` reads at `i`, else 0 (README, "Lexing and splitting").
+    fn generic_operator(&self, sql: &str, i: usize) -> usize {
+        let Some(g) = &self.lex.generic_operators else {
+            return 0;
+        };
+        let in_chars = |c: char| g.chars.contains(c);
+        if !first_char(sql, i).is_some_and(in_chars) {
+            return 0;
+        }
+        let mut j = next_boundary(sql, i);
+        while let Some(c) = first_char(sql, j) {
+            if !in_chars(c)
+                || self
+                    .comments
+                    .iter()
+                    .any(|m| sql[j..].starts_with(m.open.as_str()))
+            {
+                break;
+            }
+            j += c.len_utf8();
+        }
+        if !sql[i..j].chars().any(|c| g.keep_trailing_with.contains(c)) {
+            while let Some(last) = sql[i..j].chars().last() {
+                if sql[i..j].chars().count() <= 1 || !g.strip_trailing.contains(last) {
+                    break;
+                }
+                j -= last.len_utf8();
+            }
+        }
+        j - i
+    }
+
     fn delimiter_command(&self, sql: &str, i: usize) -> Option<Token<'s>> {
         let cmd = self.lex.delimiter_command.as_ref()?;
         if !Self::line_start(sql, i) {
@@ -466,19 +602,11 @@ impl<'s> Lexer<'s> {
         let mut i = 0;
         let mut terminator = self.lex.terminator.clone();
         let mut executable: Option<(usize, &'s str)> = None; // index of the open token, its close
-        let mut statement_start = true;
-        let batch = self.lex.batch_separator.is_some();
-
-        let emit = |tok: Token<'s>, out: &mut Vec<Token<'s>>, statement_start: &mut bool| {
-            match tok.kind {
-                TokenKind::Terminator | TokenKind::DelimiterCommand | TokenKind::BatchSeparator => {
-                    *statement_start = true
-                }
-                k if !k.trivia() => *statement_start = false,
-                _ => {}
-            }
-            out.push(tok);
+        let mut state = LoopState {
+            statement_start: true,
+            batch_start: true,
         };
+        let batch = self.lex.batch_separator.is_some();
 
         while i < sql.len() {
             let ch = first_char(sql, i).expect("i < len");
@@ -493,7 +621,7 @@ impl<'s> Lexer<'s> {
                 if let Some((end, count)) = self.separator_at(sql, k) {
                     let mut tok = Token::new(TokenKind::BatchSeparator, i, end);
                     tok.count = count;
-                    emit(tok, &mut out, &mut statement_start);
+                    state.emit(tok, &mut out);
                     i = end;
                     continue;
                 }
@@ -501,10 +629,9 @@ impl<'s> Lexer<'s> {
             if let Some((_, close)) = executable
                 && sql[i..].starts_with(close)
             {
-                emit(
+                state.emit(
                     Token::new(TokenKind::ExecutableClose, i, i + close.len()).sub("executable"),
                     &mut out,
-                    &mut statement_start,
                 );
                 executable = None;
                 i += close.len();
@@ -528,28 +655,23 @@ impl<'s> Lexer<'s> {
                     }
                     j += c.len_utf8();
                 }
-                emit(
-                    Token::new(TokenKind::Whitespace, i, j),
-                    &mut out,
-                    &mut statement_start,
-                );
+                state.emit(Token::new(TokenKind::Whitespace, i, j), &mut out);
                 i = j;
                 continue;
             }
-            if statement_start
+            if state.statement_start
                 && executable.is_none()
                 && let Some(tok) = self.delimiter_command(sql, i)
             {
                 terminator = tok.terminator.clone().expect("set");
                 i = tok.end;
-                emit(tok, &mut out, &mut statement_start);
+                state.emit(tok, &mut out);
                 continue;
             }
             if !terminator.is_empty() && sql[i..].starts_with(terminator.as_str()) {
-                emit(
+                state.emit(
                     Token::new(TokenKind::Terminator, i, i + terminator.len()),
                     &mut out,
-                    &mut statement_start,
                 );
                 i += terminator.len();
                 continue;
@@ -568,36 +690,47 @@ impl<'s> Lexer<'s> {
                     executable = Some((out.len(), close));
                 }
                 i = tok.end;
-                emit(tok, &mut out, &mut statement_start);
+                state.emit(tok, &mut out);
                 continue;
             }
             if let Some(tok) = self.quote(sql, i) {
                 i = tok.end;
-                emit(tok, &mut out, &mut statement_start);
+                state.emit(tok, &mut out);
                 continue;
+            }
+            if !self.client_commands.is_empty() && executable.is_none() {
+                let at_start = if batch {
+                    state.batch_start
+                } else {
+                    state.statement_start
+                };
+                if let Some(tok) = self.client_command(sql, i, at_start) {
+                    i = tok.end;
+                    state.emit(tok, &mut out);
+                    continue;
+                }
             }
             if self.lex.escape_outside_quotes && ch == '\\' && i + 1 < sql.len() {
                 let second = i + 1;
                 let after = next_boundary(sql, second);
-                emit(
-                    Token::new(TokenKind::Punctuation, i, second),
-                    &mut out,
-                    &mut statement_start,
-                );
-                emit(
-                    Token::new(TokenKind::Punctuation, second, after),
-                    &mut out,
-                    &mut statement_start,
-                );
+                state.emit(Token::new(TokenKind::Punctuation, i, second), &mut out);
+                state.emit(Token::new(TokenKind::Punctuation, second, after), &mut out);
                 i = after;
                 continue;
             }
             let mut tok = self.candidate(sql, i).or_else(|| {
-                self.lex
+                let op = self
+                    .lex
                     .operators
                     .iter()
-                    .find(|o| sql[i..].starts_with(o.as_str()))
-                    .map(|o| Token::new(TokenKind::Operator, i, i + o.len()))
+                    .find(|o| sql[i..].starts_with(o.as_str()));
+                let run = self.generic_operator(sql, i);
+                if run > 0 && op.is_none_or(|o| sql[i..i + run].chars().count() > o.chars().count())
+                {
+                    Some(Token::new(TokenKind::Operator, i, i + run))
+                } else {
+                    op.map(|o| Token::new(TokenKind::Operator, i, i + o.len()))
+                }
             });
             if let Some(t) = tok.take() {
                 // The terminator ends a word, number or operator where it starts (DELIMITER $$: END$$).
@@ -617,15 +750,11 @@ impl<'s> Lexer<'s> {
                     None => t,
                 };
                 i = t.end;
-                emit(t, &mut out, &mut statement_start);
+                state.emit(t, &mut out);
                 continue;
             }
             let end = i + ch.len_utf8();
-            emit(
-                Token::new(TokenKind::Punctuation, i, end),
-                &mut out,
-                &mut statement_start,
-            );
+            state.emit(Token::new(TokenKind::Punctuation, i, end), &mut out);
             i = end;
         }
         if let Some((open, _)) = executable {
@@ -654,6 +783,7 @@ struct Splitter<'a, 's> {
     sig: Vec<usize>,
     blocks: Vec<&'s Block>,
     batches: bool,
+    version: Version,
 }
 
 impl<'a, 's> Splitter<'a, 's> {
@@ -678,6 +808,7 @@ impl<'a, 's> Splitter<'a, 's> {
                 .collect(),
             blocks,
             batches,
+            version: lexer.version,
         }
     }
 
@@ -708,7 +839,12 @@ impl<'a, 's> Splitter<'a, 's> {
         let mut skip = 0usize;
         let mut sig_pos = 0usize; // position in `sig` of the next significant token
 
-        let flush = |current: &mut Vec<usize>, repeat: Option<u64>, units: &mut Vec<Unit>| {
+        // The collected unit, if it has a body; `last`: the end of the input (a unit left open is incomplete).
+        let flush = |current: &mut Vec<usize>,
+                     open: bool,
+                     repeat: Option<u64>,
+                     last: bool,
+                     units: &mut Vec<Unit>| {
             let body = current.iter().any(|&k| !self.tokens[k].kind.trivia());
             if body {
                 let kept: Vec<usize> = current
@@ -716,11 +852,15 @@ impl<'a, 's> Splitter<'a, 's> {
                     .copied()
                     .filter(|&k| self.tokens[k].kind != TokenKind::Whitespace)
                     .collect();
+                let complete =
+                    !(last && (open || current.iter().any(|&k| self.tokens[k].unterminated)));
                 units.push(Unit {
                     kind,
                     start: self.tokens[kept[0]].start,
                     end: self.tokens[*kept.last().expect("body")].end,
                     repeat,
+                    complete,
+                    changes_setting: self.setting_changes(current),
                 });
             }
             current.clear();
@@ -732,6 +872,25 @@ impl<'a, 's> Splitter<'a, 's> {
             if significant {
                 sig_pos += 1;
             }
+            if t.kind == TokenKind::ClientCommand {
+                if t.sub == Some(CommandEffect::DiscardsStatement.as_str()) {
+                    current.clear();
+                } else {
+                    flush(&mut current, !stack.is_empty(), None, false, &mut units);
+                }
+                units.push(Unit {
+                    kind: UnitKind::ClientCommand,
+                    start: t.start,
+                    end: t.end,
+                    repeat: None,
+                    complete: true,
+                    changes_setting: Vec::new(),
+                });
+                stack.clear();
+                words.clear();
+                statement_start = true;
+                continue;
+            }
             let boundary = match t.kind {
                 TokenKind::BatchSeparator => Some(t.count),
                 TokenKind::DelimiterCommand => Some(None),
@@ -739,7 +898,7 @@ impl<'a, 's> Splitter<'a, 's> {
                 _ => None,
             };
             if let Some(repeat) = boundary {
-                flush(&mut current, repeat, &mut units);
+                flush(&mut current, !stack.is_empty(), repeat, false, &mut units);
                 stack.clear();
                 words.clear();
                 statement_start = true;
@@ -819,7 +978,167 @@ impl<'a, 's> Splitter<'a, 's> {
             statement_start = stack.last().is_some_and(|o| o.statement_block)
                 && self.lex.statement_start_after.contains(&word);
         }
-        flush(&mut current, None, &mut units);
+        flush(&mut current, !stack.is_empty(), None, true, &mut units);
         units
+    }
+
+    /// The settings of `lexical.setting_changes` that the unit of these tokens changes for the session (README,
+    /// "Setting changes"). The value is never evaluated.
+    fn setting_changes(&self, unit: &[usize]) -> Vec<String> {
+        let sig: Vec<&Token<'s>> = unit
+            .iter()
+            .map(|&k| &self.tokens[k])
+            .filter(|t| !t.kind.trivia())
+            .collect();
+        if sig.is_empty() || self.lex.setting_changes.is_empty() {
+            return Vec::new();
+        }
+        let texts: Vec<&str> = sig.iter().map(|t| &self.sql[t.start..t.end]).collect();
+        let up: Vec<String> = texts.iter().map(|t| t.to_uppercase()).collect();
+        self.lex
+            .setting_changes
+            .iter()
+            .filter(|change| {
+                change
+                    .forms
+                    .iter()
+                    .any(|f| f.range.contains(self.version) && form_matches(f, &sig, &texts, &up))
+            })
+            .map(|change| change.setting.clone())
+            .collect()
+    }
+}
+
+/// `up[at..]` starts with the words of `seq` (upper case).
+fn starts(up: &[String], seq: &[String], at: usize) -> bool {
+    at + seq.len() <= up.len() && up[at..at + seq.len()] == *seq
+}
+
+fn form_matches(form: &ChangeForm, sig: &[&Token<'_>], texts: &[&str], up: &[String]) -> bool {
+    let has = |list: &[String], x: &str| list.iter().any(|n| n == x);
+    let stmt = &form.statement;
+    match form.kind {
+        ChangeKind::Statement => starts(up, stmt, 0),
+        ChangeKind::Reset => {
+            starts(up, stmt, 0) && up.len() == stmt.len() + 1 && has(&form.names, &up[up.len() - 1])
+        }
+        ChangeKind::Set => {
+            if !starts(up, stmt, 0) {
+                return false;
+            }
+            let mut k = stmt.len();
+            if k < up.len() && has(&form.scopes, &up[k]) {
+                k += 1;
+            }
+            k + 1 < up.len() && has(&form.names, &up[k]) && has(&form.assign, &up[k + 1])
+        }
+        ChangeKind::Call => {
+            for k in 0..up.len().saturating_sub(2) {
+                if up[k] != form.function || texts[k + 1] != "(" {
+                    continue;
+                }
+                let (mut depth, mut n, mut j) = (0usize, 1usize, k + 2);
+                while j < up.len() {
+                    if texts[j] == "(" {
+                        depth += 1;
+                    } else if texts[j] == ")" {
+                        if depth == 0 {
+                            break;
+                        }
+                        depth -= 1;
+                    } else if texts[j] == "," && depth == 0 {
+                        n += 1;
+                    } else if n == form.argument
+                        && depth == 0
+                        && sig[j].kind == TokenKind::String
+                        && has(
+                            &form.names,
+                            &sig[j].value.as_deref().unwrap_or("").to_uppercase(),
+                        )
+                    {
+                        return true;
+                    }
+                    j += 1;
+                }
+            }
+            false
+        }
+        ChangeKind::OptionList => {
+            for k in 0..up.len() {
+                if !starts(up, stmt, k) {
+                    continue;
+                }
+                let mut j = k + stmt.len();
+                while j < up.len() {
+                    if has(&form.names, &up[j]) {
+                        return true;
+                    }
+                    if j + 1 < up.len() && texts[j + 1] == "," {
+                        j += 2;
+                        continue;
+                    }
+                    break;
+                }
+            }
+            false
+        }
+        ChangeKind::AssignmentList => {
+            if !starts(up, stmt, 0) {
+                return false;
+            }
+            let session = |x: &str| has(&form.session_scopes, x);
+            let scope_word = |x: &str| session(x) || has(&form.global_scopes, x);
+            let prefix = form.variable_prefix.as_str();
+            let mut carried_session = true;
+            let (mut k, mut depth, mut at_target) = (stmt.len(), 0i64, true);
+            while k < up.len() {
+                let mut x = up[k].clone();
+                if texts[k] == "(" {
+                    depth += 1;
+                } else if texts[k] == ")" {
+                    depth -= 1;
+                } else if texts[k] == "," && depth == 0 {
+                    at_target = true;
+                    k += 1;
+                    continue;
+                }
+                if at_target && depth == 0 {
+                    at_target = false;
+                    if scope_word(&x) {
+                        carried_session = session(&x);
+                        k += 1;
+                        x = up.get(k).cloned().unwrap_or_default();
+                    }
+                    let (mut is_session, mut name, mut next) = (carried_session, x.clone(), k + 1);
+                    if !prefix.is_empty() && x.starts_with(prefix) {
+                        let rest = &x[prefix.len()..];
+                        match rest.split_once('.') {
+                            Some((word, after)) if scope_word(word) => {
+                                is_session = session(word);
+                                name = after.to_owned();
+                            }
+                            _ if scope_word(rest) && k + 2 < up.len() && texts[k + 1] == "." => {
+                                is_session = session(rest);
+                                name = up[k + 2].clone();
+                                next = k + 3;
+                            }
+                            _ => {
+                                is_session = true;
+                                name = rest.to_owned();
+                            }
+                        }
+                    }
+                    if is_session
+                        && has(&form.names, &name)
+                        && next < up.len()
+                        && has(&form.assign, &up[next])
+                    {
+                        return true;
+                    }
+                }
+                k += 1;
+            }
+            false
+        }
     }
 }

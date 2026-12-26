@@ -29,10 +29,11 @@ type
 
   TDbTokenKind = (
     tkWhitespace, tkComment, tkExecutableOpen, tkExecutableClose, tkString, tkIdentifier, tkWord, tkNumber,
-    tkParameter, tkVariable, tkOperator, tkPunctuation, tkTerminator, tkDelimiterCommand, tkBatchSeparator
+    tkParameter, tkVariable, tkOperator, tkPunctuation, tkTerminator, tkDelimiterCommand, tkBatchSeparator,
+    tkClientCommand
   );
 
-  TDbUnitKind = (ukStatement, ukBatch);
+  TDbUnitKind = (ukStatement, ukBatch, ukClientCommand);
 
   { How a driver writes placeholders: pkPositional '?', pkNumbered '$1', pkNamed ':name'. }
   TDbPlaceholderKind = (pkPositional, pkNumbered, pkNamed);

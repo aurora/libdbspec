@@ -194,7 +194,7 @@ impl<'s> Profile<'s> {
     }
 
     /// The units as JSON, like `dbspecs show split --json` (its `units` array): `[{"kind", "start", "end",
-    /// "text", "repeat"?}]`.
+    /// "text", "repeat"?, "complete"?: false, "changes_setting"?: [setting]}]`.
     pub fn split_json(&self, sql: &str) -> Result<String> {
         let units: Vec<Value> = self.split(sql)?.iter().map(|u| unit_json(sql, u)).collect();
         Ok(Value::Array(units).to_string())
@@ -341,6 +341,12 @@ pub(crate) fn unit_json(sql: &str, u: &Unit) -> Value {
     m.insert("text".into(), sql[u.start..u.end].into());
     if let Some(repeat) = u.repeat {
         m.insert("repeat".into(), repeat.into());
+    }
+    if !u.complete {
+        m.insert("complete".into(), false.into());
+    }
+    if !u.changes_setting.is_empty() {
+        m.insert("changes_setting".into(), u.changes_setting.clone().into());
     }
     Value::Object(m)
 }

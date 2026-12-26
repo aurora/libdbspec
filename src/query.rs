@@ -179,11 +179,18 @@ pub(crate) struct Variant {
     pub(crate) transform: Option<Vec<Rule>>,
     /// (name, raw column).
     pub(crate) extra: Vec<(String, String)>,
+    /// `pivot`: (name column, value column); name / value rows are folded into one raw row first.
+    pub(crate) pivot: Option<(String, String)>,
 }
 
 #[derive(Debug)]
 pub(crate) enum Rule {
-    Column { column: String, op: ColumnOp },
+    Column {
+        column: String,
+        op: ColumnOp,
+        /// `null_if`: a raw value equal to it is NULL, before `op`.
+        null_if: Option<String>,
+    },
     Param(String),
     Const(Cell),
     RowNumber,
@@ -226,6 +233,13 @@ struct VariantDoc {
     transform: Option<BTreeMap<String, Map<String, Value>>>,
     #[serde(default)]
     extra_columns: Vec<ExtraDoc>,
+    pivot: Option<PivotDoc>,
+}
+
+#[derive(Deserialize)]
+struct PivotDoc {
+    name: String,
+    value: String,
 }
 
 #[derive(Deserialize)]
@@ -267,7 +281,15 @@ fn rule(doc: &Map<String, Value>, field: &str) -> Result<Rule> {
         } else {
             ColumnOp::Raw
         };
-        return Ok(Rule::Column { column, op });
+        let null_if = doc
+            .contains_key("null_if")
+            .then(|| text("null_if"))
+            .transpose()?;
+        return Ok(Rule::Column {
+            column,
+            op,
+            null_if,
+        });
     }
     if doc.contains_key("param") {
         return Ok(Rule::Param(text("param")?));
@@ -346,6 +368,7 @@ impl Query {
                         .into_iter()
                         .map(|e| (e.name, e.column))
                         .collect(),
+                    pivot: v.pivot.map(|p| (p.name, p.value)),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -622,11 +645,24 @@ impl<'s> QueryVariant<'s> {
             ))
         })?;
         let params = self.params(params)?;
-        let index = |name: &str| -> Result<usize> {
-            columns
-                .iter()
-                .position(|c| *c == name)
-                .ok_or_else(|| Error::InvalidValue(format!("raw rows have no column {name:?}")))
+        let folded;
+        let (columns, rows) = match &self.variant.pivot {
+            Some((name, value)) => {
+                folded = pivot(name, value, columns, rows)?;
+                (&folded.0[..], &folded.1[..])
+            }
+            None => (columns, rows),
+        };
+        // With a pivot, a name the engine does not report reads as NULL.
+        let pivoted = self.variant.pivot.is_some();
+        let index = |name: &str| -> Result<Option<usize>> {
+            match columns.iter().position(|c| *c == name) {
+                Some(k) => Ok(Some(k)),
+                None if pivoted => Ok(None),
+                None => Err(Error::InvalidValue(format!(
+                    "raw rows have no column {name:?}"
+                ))),
+            }
         };
         let mut out = Vec::with_capacity(rows.len());
         for (n, raw) in rows.iter().enumerate() {
@@ -641,8 +677,13 @@ impl<'s> QueryVariant<'s> {
             let mut row = Vec::with_capacity(rules.len() + self.variant.extra.len());
             for (col, rule) in self.query.columns.iter().zip(rules) {
                 let cell = match rule {
-                    Rule::Column { column, op } => {
-                        let value = raw[index(column)?];
+                    Rule::Column {
+                        column,
+                        op,
+                        null_if,
+                    } => {
+                        let value = index(column)?.and_then(|k| raw[k]);
+                        let value = value.filter(|v| null_if.as_deref() != Some(*v));
                         let cell = match op {
                             ColumnOp::Raw => value.map_or(Cell::Null, |v| Cell::Text(v.to_owned())),
                             ColumnOp::EmptyAsNull => match value {
@@ -692,7 +733,7 @@ impl<'s> QueryVariant<'s> {
                 row.push(cell);
             }
             for (_, column) in &self.variant.extra {
-                let value = raw[index(column)?];
+                let value = index(column)?.and_then(|k| raw[k]);
                 row.push(value.map_or(Cell::Null, |v| Cell::Text(v.to_owned())));
             }
             out.push(row);
@@ -754,6 +795,49 @@ impl<'s> QueryVariant<'s> {
             .collect();
         Ok(Value::Array(out).to_string())
     }
+}
+
+/// Name / value rows folded into one raw row (`pivot`, README "Queries and templates", "Pivot"): the name column's
+/// value of each row is a column holding the value column's value. Names compare exactly; no rows give no row; a
+/// NULL name or a name twice fails with `InvalidValue`.
+#[allow(clippy::type_complexity)]
+fn pivot<'r>(
+    name: &str,
+    value: &str,
+    columns: &[&str],
+    rows: &[Vec<Option<&'r str>>],
+) -> Result<(Vec<&'r str>, Vec<Vec<Option<&'r str>>>)> {
+    if rows.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let at = |col: &str| {
+        columns
+            .iter()
+            .position(|c| *c == col)
+            .ok_or_else(|| Error::InvalidValue(format!("pivot: raw rows have no column {col:?}")))
+    };
+    let (n, v) = (at(name)?, at(value)?);
+    let mut names: Vec<&'r str> = Vec::with_capacity(rows.len());
+    let mut values = Vec::with_capacity(rows.len());
+    for (k, raw) in rows.iter().enumerate() {
+        if raw.len() != columns.len() {
+            return Err(Error::InvalidArgument(format!(
+                "raw row {} has {} values for {} columns",
+                k + 1,
+                raw.len(),
+                columns.len()
+            )));
+        }
+        let key = raw[n].ok_or_else(|| {
+            Error::InvalidValue(format!("pivot: NULL in the name column {name:?}"))
+        })?;
+        if names.contains(&key) {
+            return Err(Error::InvalidValue(format!("pivot: name {key:?} twice")));
+        }
+        names.push(key);
+        values.push(raw[v]);
+    }
+    Ok((names, vec![values]))
 }
 
 #[cfg(test)]
@@ -839,6 +923,60 @@ mod tests {
             bind(PlaceholderStyle::Named("@".into())),
             ("SHOW `x``y` @n -- :x\n@n".to_owned(), vec!["n".to_owned()])
         );
+    }
+
+    /// `pivot` folds name / value rows into one raw row; `null_if` turns a value into NULL first.
+    #[test]
+    fn pivot_and_null_if() {
+        let specs = Specs::from_bytes(
+            br#"{"format_version": 8, "engines": {"e": {"name": "E"}},
+                "queries": {"q": {"title": "Q",
+                    "result": {"columns": [
+                        {"name": "size", "type": "integer", "nullable": true},
+                        {"name": "kind", "type": "string", "nullable": true}]},
+                    "variants": [{"engine": "e", "sql": "SHOW STATUS", "pivot": {"name": "N", "value": "V"},
+                        "transform": {"size": {"column": "bytes", "null_if": "-1"},
+                                      "kind": {"column": "type"}},
+                        "extra_columns": [{"name": "x", "column": "other"}]}]}}}"#,
+        )
+        .unwrap();
+        let q = specs
+            .profile("e", Version::new(1, 0, 0))
+            .unwrap()
+            .query("q")
+            .unwrap();
+        let cols = ["N", "V"];
+        let rows = q
+            .transform(
+                &[],
+                &cols,
+                &[
+                    vec![Some("bytes"), Some("42")],
+                    vec![Some("type"), Some("rt")],
+                ],
+            )
+            .unwrap();
+        use Cell::*;
+        assert_eq!(rows, [vec![Integer(42), Text("rt".into()), Null]]);
+        let rows = q
+            .transform(&[], &cols, &[vec![Some("bytes"), Some("-1")]])
+            .unwrap();
+        assert_eq!(rows, [vec![Null, Null, Null]]);
+        assert!(q.transform(&[], &cols, &[]).unwrap().is_empty());
+        let twice = [vec![Some("type"), Some("a")], vec![Some("type"), Some("b")]];
+        assert!(matches!(
+            q.transform(&[], &cols, &twice),
+            Err(Error::InvalidValue(_))
+        ));
+        let null_name = [vec![None, Some("a")]];
+        assert!(matches!(
+            q.transform(&[], &cols, &null_name),
+            Err(Error::InvalidValue(_))
+        ));
+        assert!(matches!(
+            q.transform(&[], &["N"], &[vec![Some("type")]]),
+            Err(Error::InvalidValue(_))
+        ));
     }
 
     #[test]

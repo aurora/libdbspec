@@ -25,7 +25,7 @@ use crate::version::Version;
 /// Major version of the C ABI. Changes only when the ABI breaks; `0` while the ABI is not stable yet.
 pub const DBSPEC_ABI_VERSION_MAJOR: u32 = 0;
 /// Minor version of the C ABI. Grows when functions are added within one major version.
-pub const DBSPEC_ABI_VERSION_MINOR: u32 = 6;
+pub const DBSPEC_ABI_VERSION_MINOR: u32 = 7;
 
 /// A loaded bundle. Immutable; one handle may be used from several threads at the same time.
 pub struct DbspecSpecs {
@@ -650,6 +650,9 @@ pub enum DbspecTokenKind {
     DelimiterCommand = 13,
     /// A client-side batch separator line (`GO`), with the line break before it; never sent to the server.
     BatchSeparator = 14,
+    /// A command of the vendor's command-line client (`\\G`, `source f.sql`, `.tables`); `sub` is its effect
+    /// (`ends-statement`, `discards-statement`, `other`). Never sent to the server. Since ABI 0.7.
+    ClientCommand = 15,
 }
 
 impl From<TokenKind> for DbspecTokenKind {
@@ -670,6 +673,7 @@ impl From<TokenKind> for DbspecTokenKind {
             TokenKind::Terminator => DbspecTokenKind::Terminator,
             TokenKind::DelimiterCommand => DbspecTokenKind::DelimiterCommand,
             TokenKind::BatchSeparator => DbspecTokenKind::BatchSeparator,
+            TokenKind::ClientCommand => DbspecTokenKind::ClientCommand,
         }
     }
 }
@@ -760,6 +764,8 @@ pub enum DbspecUnitKind {
     Statement = 0,
     /// A batch (dialects with a batch separator, such as T-SQL `GO`).
     Batch = 1,
+    /// A command of the vendor's command-line client; never sent to the server. Since ABI 0.7.
+    ClientCommand = 2,
 }
 
 /// A unit a client sends: bytes `start..end` of the input, from its first to its last token that is not
@@ -781,6 +787,7 @@ impl From<&Unit> for DbspecUnit {
             kind: match u.kind {
                 UnitKind::Statement => DbspecUnitKind::Statement,
                 UnitKind::Batch => DbspecUnitKind::Batch,
+                UnitKind::ClientCommand => DbspecUnitKind::ClientCommand,
             },
             start: u.start,
             end: u.end,

@@ -19,7 +19,7 @@ uses
 const
   { The ABI version this unit was written against (DBSPEC_ABI_VERSION_MAJOR / _MINOR in the header). }
   DBSPEC_ABI_VERSION_MAJOR = 0;
-  DBSPEC_ABI_VERSION_MINOR = 6;
+  DBSPEC_ABI_VERSION_MINOR = 7;
 
   { Default file name of the library. Override with DbSpecLibraryName or the DBSPEC_LIBRARY environment
     variable. }
@@ -76,10 +76,12 @@ const
   DBSPEC_TOKEN_KIND_TERMINATOR = 12;
   DBSPEC_TOKEN_KIND_DELIMITER_COMMAND = 13;
   DBSPEC_TOKEN_KIND_BATCH_SEPARATOR = 14;
+  DBSPEC_TOKEN_KIND_CLIENT_COMMAND = 15;
 
   { DbspecUnitKind }
   DBSPEC_UNIT_KIND_STATEMENT = 0;
   DBSPEC_UNIT_KIND_BATCH = 1;
+  DBSPEC_UNIT_KIND_CLIENT_COMMAND = 2;
 
   { DbspecPlaceholderKind }
   DBSPEC_PLACEHOLDER_KIND_POSITIONAL = 0;

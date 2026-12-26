@@ -24,6 +24,7 @@ type
     procedure AnswersCapabilitiesAndKeywords;
     procedure ProfileOutlivesTheSpecs;
     procedure SplitsADelimiterScript;
+    procedure ClientCommandsAreUnitsOfTheirOwn;
     procedure TokensCarryVersionGateAndTerminator;
     procedure BatchSeparatorRepeatCount;
     procedure Utf8OffsetsAndText;
@@ -124,6 +125,22 @@ begin
   AssertEquals('CALL p()', Units[1].Sql);
   AssertTrue(Units[1].Kind = ukStatement);
   AssertFalse(Units[1].HasRepeat);
+end;
+
+procedure TDbSpecTests.ClientCommandsAreUnitsOfTheirOwn;
+var
+  Units: TDbUnitArray;
+begin
+  // dbspecs show split -e mariadb -v 11.4.5: \G ends the statement, source takes its line; neither is sent
+  Units := FMariaDb.Split('SELECT 1\G' + #10 + 'source x.sql' + #10 + 'SELECT 2');
+  AssertEquals(4, Length(Units));
+  AssertEquals('SELECT 1', Units[0].Sql);
+  AssertTrue(Units[0].Kind = ukStatement);
+  AssertEquals('\G', Units[1].Sql);
+  AssertTrue(Units[1].Kind = ukClientCommand);
+  AssertEquals('source x.sql', Units[2].Sql);
+  AssertTrue(Units[2].Kind = ukClientCommand);
+  AssertEquals('SELECT 2', Units[3].Sql);
 end;
 
 procedure TDbSpecTests.TokensCarryVersionGateAndTerminator;

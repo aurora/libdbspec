@@ -140,6 +140,80 @@ pub(crate) struct ClientCommand {
     pub(crate) count: bool,
 }
 
+/// `generic_operators`: a run of `chars` is one operator token (README, "Lexing and splitting").
+#[derive(Debug, Clone)]
+pub(crate) struct GenericOperators {
+    pub(crate) chars: String,
+    pub(crate) strip_trailing: String,
+    pub(crate) keep_trailing_with: String,
+}
+
+/// What a command of a vendor's command-line client does to the statement being collected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommandEffect {
+    EndsStatement,
+    DiscardsStatement,
+    Other,
+}
+
+impl CommandEffect {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            CommandEffect::EndsStatement => "ends-statement",
+            CommandEffect::DiscardsStatement => "discards-statement",
+            CommandEffect::Other => "other",
+        }
+    }
+}
+
+/// `statements.client_commands[]`: commands of the vendors' command-line clients (`\G`, `source`, `.tables`).
+#[derive(Debug, Clone)]
+pub(crate) struct ConsoleCommand {
+    pub(crate) applies: Applies,
+    pub(crate) forms: Vec<String>,
+    pub(crate) case_insensitive: bool,
+    /// The form must be followed by whitespace, `;` or the end of the input.
+    pub(crate) word: bool,
+    /// `position: statement-start` (else `anywhere`).
+    pub(crate) statement_start: bool,
+    /// `reach: line` (else `form`): the command takes the rest of the line.
+    pub(crate) line: bool,
+    pub(crate) effect: CommandEffect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChangeKind {
+    AssignmentList,
+    Set,
+    Reset,
+    Statement,
+    Call,
+    OptionList,
+}
+
+/// One form of statement that changes a setting (`setting_changes[].forms[]`); words upper case.
+#[derive(Debug, Clone)]
+pub(crate) struct ChangeForm {
+    pub(crate) range: Range,
+    pub(crate) kind: ChangeKind,
+    pub(crate) statement: Vec<String>,
+    pub(crate) names: Vec<String>,
+    pub(crate) assign: Vec<String>,
+    pub(crate) scopes: Vec<String>,
+    pub(crate) session_scopes: Vec<String>,
+    pub(crate) global_scopes: Vec<String>,
+    pub(crate) variable_prefix: String,
+    pub(crate) function: String,
+    pub(crate) argument: usize,
+}
+
+/// `setting_changes[]`: the statements that change a setting a `when` of this spec reads.
+#[derive(Debug, Clone)]
+pub(crate) struct SettingChange {
+    pub(crate) setting: String,
+    pub(crate) forms: Vec<ChangeForm>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Block {
     pub(crate) applies: Applies,
@@ -166,6 +240,7 @@ pub(crate) struct Lexical {
     pub(crate) variables: Vec<Pattern>,
     /// Longest first.
     pub(crate) operators: Vec<String>,
+    pub(crate) generic_operators: Option<GenericOperators>,
     pub(crate) escape_outside_quotes: bool,
     pub(crate) terminator: String,
     pub(crate) delimiter_command: Option<ClientCommand>,
@@ -174,6 +249,8 @@ pub(crate) struct Lexical {
     /// Upper case.
     pub(crate) statement_start_after: Vec<String>,
     pub(crate) labels: bool,
+    pub(crate) client_commands: Vec<ConsoleCommand>,
+    pub(crate) setting_changes: Vec<SettingChange>,
 }
 
 // --- the bundle's documents ---
@@ -276,6 +353,61 @@ struct BlockDoc {
 }
 
 #[derive(Deserialize)]
+struct GenericOperatorsDoc {
+    chars: String,
+    #[serde(default)]
+    strip_trailing: String,
+    #[serde(default)]
+    keep_trailing_with: String,
+}
+
+#[derive(Deserialize)]
+struct ConsoleCommandDoc {
+    since: Option<String>,
+    until: Option<String>,
+    when: Option<ConditionDoc>,
+    forms: Vec<String>,
+    #[serde(default)]
+    case_insensitive: bool,
+    #[serde(default)]
+    word: bool,
+    position: String,
+    reach: String,
+    effect: String,
+}
+
+#[derive(Deserialize)]
+struct ChangeFormDoc {
+    since: Option<String>,
+    until: Option<String>,
+    kind: String,
+    #[serde(default)]
+    statement: Vec<String>,
+    #[serde(default)]
+    names: Vec<String>,
+    #[serde(default)]
+    assign: Vec<String>,
+    #[serde(default)]
+    scopes: Vec<String>,
+    #[serde(default)]
+    session_scopes: Vec<String>,
+    #[serde(default)]
+    global_scopes: Vec<String>,
+    #[serde(default)]
+    variable_prefix: String,
+    #[serde(default)]
+    function: String,
+    #[serde(default)]
+    argument: usize,
+}
+
+#[derive(Deserialize)]
+struct SettingChangeDoc {
+    setting: String,
+    forms: Vec<ChangeFormDoc>,
+}
+
+#[derive(Deserialize)]
 struct StatementsDoc {
     terminator: String,
     client_delimiter_command: Option<CommandDoc>,
@@ -286,6 +418,8 @@ struct StatementsDoc {
     statement_start_after: Vec<String>,
     #[serde(default)]
     labels: bool,
+    #[serde(default)]
+    client_commands: Vec<ConsoleCommandDoc>,
 }
 
 #[derive(Deserialize)]
@@ -305,6 +439,9 @@ pub(crate) struct LexicalDoc {
     #[serde(default)]
     operators: Vec<String>,
     escape_outside_quotes: Option<String>,
+    generic_operators: Option<GenericOperatorsDoc>,
+    #[serde(default)]
+    setting_changes: Vec<SettingChangeDoc>,
     statements: StatementsDoc,
 }
 
@@ -419,6 +556,62 @@ fn upper(seqs: Vec<Vec<String>>) -> Vec<Vec<String>> {
     seqs.into_iter()
         .map(|s| s.into_iter().map(|w| w.to_uppercase()).collect())
         .collect()
+}
+
+fn upper_words(words: Vec<String>) -> Vec<String> {
+    words.into_iter().map(|w| w.to_uppercase()).collect()
+}
+
+fn console_command(doc: ConsoleCommandDoc, field: &str) -> Result<ConsoleCommand> {
+    let unknown =
+        |what: &str, value: &str| Error::Parse(format!("{field}.{what}: unknown {value:?}"));
+    Ok(ConsoleCommand {
+        applies: applies(doc.since, doc.until, doc.when, field)?,
+        statement_start: match doc.position.as_str() {
+            "statement-start" => true,
+            "anywhere" => false,
+            other => return Err(unknown("position", other)),
+        },
+        line: match doc.reach.as_str() {
+            "line" => true,
+            "form" => false,
+            other => return Err(unknown("reach", other)),
+        },
+        effect: match doc.effect.as_str() {
+            "ends-statement" => CommandEffect::EndsStatement,
+            "discards-statement" => CommandEffect::DiscardsStatement,
+            "other" => CommandEffect::Other,
+            other => return Err(unknown("effect", other)),
+        },
+        forms: doc.forms,
+        case_insensitive: doc.case_insensitive,
+        word: doc.word,
+    })
+}
+
+fn change_form(doc: ChangeFormDoc, field: &str) -> Result<ChangeForm> {
+    let kind = match doc.kind.as_str() {
+        "assignment-list" => ChangeKind::AssignmentList,
+        "set" => ChangeKind::Set,
+        "reset" => ChangeKind::Reset,
+        "statement" => ChangeKind::Statement,
+        "call" => ChangeKind::Call,
+        "option-list" => ChangeKind::OptionList,
+        other => return Err(Error::Parse(format!("{field}.kind: unknown {other:?}"))),
+    };
+    Ok(ChangeForm {
+        range: Range::parse(doc.since.as_deref(), doc.until.as_deref(), field)?,
+        kind,
+        statement: upper_words(doc.statement),
+        names: upper_words(doc.names),
+        assign: upper_words(doc.assign),
+        scopes: upper_words(doc.scopes),
+        session_scopes: upper_words(doc.session_scopes),
+        global_scopes: upper_words(doc.global_scopes),
+        variable_prefix: doc.variable_prefix.to_uppercase(),
+        function: doc.function.to_uppercase(),
+        argument: doc.argument,
+    })
 }
 
 fn command(doc: Option<CommandDoc>) -> Option<ClientCommand> {
@@ -573,6 +766,29 @@ impl Lexical {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let client_commands = st
+            .client_commands
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| console_command(c, &at(&format!("statements.client_commands[{i}]"))))
+            .collect::<Result<Vec<_>>>()?;
+        let setting_changes = doc
+            .setting_changes
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let forms = s
+                    .forms
+                    .into_iter()
+                    .enumerate()
+                    .map(|(k, f)| change_form(f, &at(&format!("setting_changes[{i}].forms[{k}]"))))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(SettingChange {
+                    setting: s.setting,
+                    forms,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         Ok(Lexical {
             id: id.to_owned(),
             preferred_quote: doc.identifiers.preferred_quote.clone(),
@@ -589,6 +805,11 @@ impl Lexical {
             parameters: patterns(doc.parameters, "parameters")?,
             variables: patterns(doc.variables, "variables")?,
             operators,
+            generic_operators: doc.generic_operators.map(|g| GenericOperators {
+                chars: g.chars,
+                strip_trailing: g.strip_trailing,
+                keep_trailing_with: g.keep_trailing_with,
+            }),
             escape_outside_quotes: match doc.escape_outside_quotes.as_deref() {
                 None => false,
                 Some("backslash") => true,
@@ -609,6 +830,8 @@ impl Lexical {
                 .map(|w| w.to_uppercase())
                 .collect(),
             labels: st.labels,
+            client_commands,
+            setting_changes,
         })
     }
 }
