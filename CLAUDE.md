@@ -19,6 +19,8 @@ scripts/update-detection-fixtures.py ../database-specs  # tests/fixtures/detecti
 scripts/update-profile-fixtures.py ../database-specs    # tests/fixtures/profiles.json from dbspecs show
 scripts/update-lexer-fixtures.py ../database-specs      # tests/fixtures/lexer.json from dbspecs show tokens / split
 scripts/update-highlight-fixtures.py ../database-specs  # tests/fixtures/highlight.json from dbspecs show highlight
+scripts/update-error-fixtures.py ../database-specs      # tests/fixtures/errors.json from dbspecs show errors (--sent: server-errors.json)
+scripts/update-statement-fixtures.py ../database-specs  # tests/fixtures/statements.json from dbspecs show statement
 scripts/update-query-fixtures.py ../database-specs      # tests/fixtures/queries.json from dbspecs show query / specs.py
 scripts/update-operation-fixtures.py ../database-specs  # tests/fixtures/operations.json from dbspecs show operation
 scripts/fetch-release.py DEST [--tag vX.Y.Z]     # a release's library and bundle, checked (consumers)
@@ -47,7 +49,8 @@ scripts/fetch-release.py DEST [--tag vX.Y.Z]     # a release's library and bundl
 - **Conformance data is generated, never written by hand.** `tests/fixtures/detection.json` comes from
   database-specs' `dist/verification` (what real servers answered in `dbspecs test`), `profiles.json`,
   `lexer.json`, `highlight.json`, `queries.json` and `operations.json` from its resolver, reference lexer, highlighter and query reference (`dbspecs show`,
-  `specs.py`). A new engine, target, query, operation, resolution, lexing, quoting or template rule there means: regenerate them
+  `specs.py`), `errors.json` and `statements.json` from `dbspecs show errors` / `show statement`; `server-errors.json` holds errors
+  real servers sent (`update-error-fixtures.py --sent`, from a checkout after `dbspecs test`). A new engine, target, query, operation, resolution, lexing, quoting or template rule there means: regenerate them
   here.
 - **`cli/` (`dbspec-cli`)** only formats what the Rust API answers; a new library feature gets its command
   there (flags as in `dbspecs show`). No rules or facts of its own.

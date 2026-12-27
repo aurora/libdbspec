@@ -61,7 +61,7 @@ impl TokenKind {
         }
     }
 
-    fn trivia(self) -> bool {
+    pub(crate) fn trivia(self) -> bool {
         matches!(
             self,
             TokenKind::Whitespace

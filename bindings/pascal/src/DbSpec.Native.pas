@@ -19,7 +19,7 @@ uses
 const
   { The ABI version this unit was written against (DBSPEC_ABI_VERSION_MAJOR / _MINOR in the header). }
   DBSPEC_ABI_VERSION_MAJOR = 0;
-  DBSPEC_ABI_VERSION_MINOR = 8;
+  DBSPEC_ABI_VERSION_MINOR = 9;
 
   { Default file name of the library. Override with DbSpecLibraryName or the DBSPEC_LIBRARY environment
     variable. }
@@ -104,6 +104,33 @@ const
   DBSPEC_TOKEN_CLASS_UNTERMINATED = 17;
   DBSPEC_TOKEN_CLASS_UNKNOWN = 18;
 
+  { DbspecRetry }
+  DBSPEC_RETRY_NONE = 0;
+  DBSPEC_RETRY_STATEMENT = 1;
+  DBSPEC_RETRY_TRANSACTION = 2;
+
+  { DbspecStatementRows }
+  DBSPEC_STATEMENT_ROWS_UNKNOWN = 0;
+  DBSPEC_STATEMENT_ROWS_NO = 1;
+  DBSPEC_STATEMENT_ROWS_YES = 2;
+  DBSPEC_STATEMENT_ROWS_DEPENDS = 3;
+
+  { DbspecStatementWrites }
+  DBSPEC_STATEMENT_WRITES_UNKNOWN = 0;
+  DBSPEC_STATEMENT_WRITES_NO = 1;
+  DBSPEC_STATEMENT_WRITES_DATA = 2;
+  DBSPEC_STATEMENT_WRITES_SCHEMA = 3;
+  DBSPEC_STATEMENT_WRITES_DEPENDS = 4;
+
+  { DbspecStatementTransaction }
+  DBSPEC_STATEMENT_TRANSACTION_UNKNOWN = 0;
+  DBSPEC_STATEMENT_TRANSACTION_TRANSACTIONAL = 1;
+  DBSPEC_STATEMENT_TRANSACTION_NON_TRANSACTIONAL = 2;
+  DBSPEC_STATEMENT_TRANSACTION_IMPLICIT_COMMIT = 3;
+  DBSPEC_STATEMENT_TRANSACTION_NOT_ALLOWED = 4;
+  DBSPEC_STATEMENT_TRANSACTION_CONTROL = 5;
+  DBSPEC_STATEMENT_TRANSACTION_DEPENDS = 6;
+
   { DbspecPlaceholderKind }
   DBSPEC_PLACEHOLDER_KIND_POSITIONAL = 0;
   DBSPEC_PLACEHOLDER_KIND_NUMBERED = 1;
@@ -131,6 +158,10 @@ type
   DbspecTokenKind = Int32;
   DbspecUnitKind = Int32;
   DbspecTokenClass = Int32;
+  DbspecRetry = Int32;
+  DbspecStatementRows = Int32;
+  DbspecStatementWrites = Int32;
+  DbspecStatementTransaction = Int32;
   DbspecPlaceholderKind = Int32;
   DbspecCellKind = Int32;
   DbspecOperationMethod = Int32;
@@ -152,6 +183,8 @@ type
   PDbspecTokenList = Pointer;
   PDbspecUnitList = Pointer;
   PDbspecHighlightList = Pointer;
+  PDbspecErrorInfo = Pointer;
+  PDbspecStatementInfoList = Pointer;
   PPDbspecSpecs = ^PDbspecSpecs;
   PPDbspecProfile = ^PDbspecProfile;
   PPDbspecQuery = ^PDbspecQuery;
@@ -162,6 +195,8 @@ type
   PPDbspecTokenList = ^PDbspecTokenList;
   PPDbspecUnitList = ^PDbspecUnitList;
   PPDbspecHighlightList = ^PDbspecHighlightList;
+  PPDbspecErrorInfo = ^PDbspecErrorInfo;
+  PPDbspecStatementInfoList = ^PDbspecStatementInfoList;
 
   PDbspecDetected = ^DbspecDetected;
   DbspecDetected = record
@@ -209,6 +244,51 @@ type
     kind: DbspecTokenKind;
     start: dbspec_size_t;
     end_: dbspec_size_t;
+  end;
+
+  PDbspecServerError = ^DbspecServerError;
+  DbspecServerError = record
+    code: PAnsiChar;
+    message: PAnsiChar;
+    has_position: dbspec_bool;
+    position: UInt32;
+    has_line: dbspec_bool;
+    line: UInt32;
+    has_severity: dbspec_bool;
+    severity: UInt32;
+  end;
+
+  PDbspecErrorLocation = ^DbspecErrorLocation;
+  DbspecErrorLocation = record
+    located: dbspec_bool;
+    start: dbspec_size_t;
+    end_: dbspec_size_t;
+    hint: dbspec_bool;
+  end;
+
+  PDbspecErrorDetails = ^DbspecErrorDetails;
+  DbspecErrorDetails = record
+    error_class: PAnsiChar;
+    retry: DbspecRetry;
+    name: PAnsiChar;
+    sqlstate: PAnsiChar;
+    kind: PAnsiChar;
+    has_severity: dbspec_bool;
+    severity: UInt32;
+  end;
+
+  PDbspecStatementInfo = ^DbspecStatementInfo;
+  DbspecStatementInfo = record
+    start: dbspec_size_t;
+    end_: dbspec_size_t;
+    statement_class: PAnsiChar;
+    main_start: dbspec_size_t;
+    rows: DbspecStatementRows;
+    writes: DbspecStatementWrites;
+    transaction: DbspecStatementTransaction;
+    changes_schema: dbspec_bool;
+    changes_settings: dbspec_bool;
+    changes_transaction: dbspec_bool;
   end;
 
   PDbspecParam = ^DbspecParam;
@@ -287,6 +367,24 @@ var
     out_: PDbspecClassifiedToken): DbspecStatus; cdecl;
   dbspec_highlight_list_free: procedure(list: PDbspecHighlightList); cdecl;
   dbspec_profile_highlight_json: function(profile: PDbspecProfile; sql: PAnsiChar; len: dbspec_size_t;
+    out_: PPAnsiChar): DbspecStatus; cdecl;
+  dbspec_profile_locate_error: function(profile: PDbspecProfile; sql: PAnsiChar; len: dbspec_size_t;
+    error: PDbspecServerError; out_: PDbspecErrorLocation): DbspecStatus; cdecl;
+  dbspec_profile_locate_error_json: function(profile: PDbspecProfile; sql: PAnsiChar; len: dbspec_size_t;
+    error: PDbspecServerError; out_: PPAnsiChar): DbspecStatus; cdecl;
+  dbspec_profile_error_info: function(profile: PDbspecProfile; error: PDbspecServerError;
+    out_: PPDbspecErrorInfo): DbspecStatus; cdecl;
+  dbspec_error_info_get: function(info: PDbspecErrorInfo; out_: PDbspecErrorDetails): DbspecStatus; cdecl;
+  dbspec_error_info_free: procedure(info: PDbspecErrorInfo); cdecl;
+  dbspec_profile_error_info_json: function(profile: PDbspecProfile; error: PDbspecServerError;
+    out_: PPAnsiChar): DbspecStatus; cdecl;
+  dbspec_profile_classify: function(profile: PDbspecProfile; sql: PAnsiChar; len: dbspec_size_t;
+    out_: PPDbspecStatementInfoList): DbspecStatus; cdecl;
+  dbspec_statement_info_list_len: function(list: PDbspecStatementInfoList): dbspec_size_t; cdecl;
+  dbspec_statement_info_list_get: function(list: PDbspecStatementInfoList; index: dbspec_size_t;
+    out_: PDbspecStatementInfo): DbspecStatus; cdecl;
+  dbspec_statement_info_list_free: procedure(list: PDbspecStatementInfoList); cdecl;
+  dbspec_profile_classify_json: function(profile: PDbspecProfile; sql: PAnsiChar; len: dbspec_size_t;
     out_: PPAnsiChar): DbspecStatus; cdecl;
 
   dbspec_profile_quote_identifier: function(profile: PDbspecProfile; name: PAnsiChar;
@@ -465,6 +563,17 @@ begin
   Add('dbspec_highlight_list_get', @@dbspec_highlight_list_get);
   Add('dbspec_highlight_list_free', @@dbspec_highlight_list_free);
   Add('dbspec_profile_highlight_json', @@dbspec_profile_highlight_json);
+  Add('dbspec_profile_locate_error', @@dbspec_profile_locate_error);
+  Add('dbspec_profile_locate_error_json', @@dbspec_profile_locate_error_json);
+  Add('dbspec_profile_error_info', @@dbspec_profile_error_info);
+  Add('dbspec_error_info_get', @@dbspec_error_info_get);
+  Add('dbspec_error_info_free', @@dbspec_error_info_free);
+  Add('dbspec_profile_error_info_json', @@dbspec_profile_error_info_json);
+  Add('dbspec_profile_classify', @@dbspec_profile_classify);
+  Add('dbspec_statement_info_list_len', @@dbspec_statement_info_list_len);
+  Add('dbspec_statement_info_list_get', @@dbspec_statement_info_list_get);
+  Add('dbspec_statement_info_list_free', @@dbspec_statement_info_list_free);
+  Add('dbspec_profile_classify_json', @@dbspec_profile_classify_json);
   Add('dbspec_profile_quote_identifier', @@dbspec_profile_quote_identifier);
   Add('dbspec_profile_quote_string', @@dbspec_profile_quote_string);
   Add('dbspec_profile_query', @@dbspec_profile_query);

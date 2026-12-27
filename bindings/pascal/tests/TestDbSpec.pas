@@ -27,6 +27,8 @@ type
     procedure ClientCommandsAreUnitsOfTheirOwn;
     procedure UnitsCarryTerminatorSettingsAndCompleteness;
     procedure HighlightsWithContextRules;
+    procedure LocatesAndClassesServerErrors;
+    procedure ClassifiesStatements;
     procedure TokensCarryVersionGateAndTerminator;
     procedure BatchSeparatorRepeatCount;
     procedure Utf8OffsetsAndText;
@@ -188,6 +190,60 @@ begin
   AssertEquals('function', TokenClassName(tcFunction));
   AssertEquals('keyword.reserved', TokenClassName(tcKeywordReserved));
   AssertTrue(Pos('"class":"function"', FMariaDb.HighlightJson('SELECT count(*)')) > 0);
+end;
+
+procedure TDbSpecTests.LocatesAndClassesServerErrors;
+var
+  Location: TDbErrorLocation;
+  Info: TDbErrorInfo;
+  Postgres: TDbProfile;
+  Error: TDbServerError;
+begin
+  // dbspecs show errors -e mariadb -v 11.4.5 --sql 'SELECT 1 FORM t' --param code=1064 --param message=...
+  Location := FMariaDb.LocateError('SELECT 1 FORM t', DbServerError('1064', 'You have an error in your SQL syntax; ' +
+    'check the manual that corresponds to your MariaDB server version for the right syntax to use near ''t'' at line 1'));
+  AssertTrue(Location.Located);
+  AssertEquals(14, Location.StartIndex);
+  AssertEquals(15, Location.EndIndex);
+  AssertFalse(Location.Hint);
+  AssertFalse(FMariaDb.LocateError('SELECT 1', DbServerError('1213', 'Deadlock found')).Located);
+  Info := FMariaDb.ErrorInfo(DbServerError('1213', ''));
+  AssertEquals('deadlock', Info.ErrorClass);
+  AssertEquals('ER_LOCK_DEADLOCK', Info.Name);
+  AssertTrue(Info.Retry = drTransaction);
+  AssertEquals('other', FMariaDb.ErrorInfo(DbServerError('', '')).ErrorClass);
+  Postgres := FSpecs.NewProfile('postgresql', 17, 0, 0);
+  try
+    Error := DbServerError('42601', 'syntax error at or near "t"');
+    Error.HasPosition := True;
+    Error.Position := 15;
+    Location := Postgres.LocateError('SELECT 1 FORM t', Error);
+    AssertTrue(Location.Located);
+    AssertEquals(14, Location.StartIndex);
+  finally
+    Postgres.Free;
+  end;
+end;
+
+procedure TDbSpecTests.ClassifiesStatements;
+var
+  S: TDbStatementInfoArray;
+begin
+  // dbspecs show statement -e mariadb -v 11.4.5
+  S := FMariaDb.Classify('CREATE TABLE t (a INT)');
+  AssertEquals(1, Length(S));
+  AssertEquals('ddl.create-table', S[0].StatementClass);
+  AssertTrue(S[0].Rows = srNo);
+  AssertTrue(S[0].Writes = swSchema);
+  AssertTrue(S[0].Transaction = stImplicitCommit);
+  S := FMariaDb.Classify('USE shop');
+  AssertTrue(S[0].ChangesSchema);
+  AssertFalse(S[0].ChangesTransaction);
+  S := FMariaDb.Classify('FROBNICATE x');
+  AssertEquals('', S[0].StatementClass);
+  AssertTrue(S[0].Rows = srUnknown);
+  AssertEquals(0, Length(FMariaDb.Classify(' -- nothing')));
+  AssertTrue(Pos('"class":"dml.select"', FMariaDb.ClassifyJson('SELECT 1')) > 0);
 end;
 
 procedure TDbSpecTests.TokensCarryVersionGateAndTerminator;

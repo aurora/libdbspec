@@ -77,7 +77,7 @@ if [ "$format_ok" = 0 ]; then
 fi
 
 echo "== fixtures"
-for kind in profile lexer highlight query operation; do
+for kind in profile lexer highlight query operation error statement; do
   "scripts/update-$kind-fixtures.py" "$sub"
 done
 if [ -n "$verification" ]; then

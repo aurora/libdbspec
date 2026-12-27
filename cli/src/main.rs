@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::{env, fs};
 
-use dbspec::{DetectionQuery, Error, KeywordStatus, Profile, Specs, Version};
+use dbspec::{
+    DetectionQuery, Error, KeywordStatus, Profile, ServerError, Specs, UnitKind, Version,
+};
 use serde_json::{Value, json};
 
 const USAGE: &str = "\
@@ -23,6 +25,9 @@ commands:
   keywords [WORD]             the keyword list for a server, or what WORD is (-e, -v)
   tokens                      the tokens of --sql / --file (-e, -v, --setting)
   split                       the statements (or batches) of --sql / --file a client sends (-e, -v, --setting)
+  statement                   the class and facts of every statement of --sql / --file (rows, writes, transaction)
+  errors                      a server error, given with --param code=, message=, position=, line=, severity=: its
+                              class and name; with --sql / --file: where in that statement it is
   highlight                   the class of every token of --sql / --file, context rules applied (-e, -v, --setting)
   query ID                    a query contract and the variant for a server (-e, -v); --param: the SQL with
                               inline parameters and its placeholders; --rows FILE: raw rows transformed
@@ -500,6 +505,122 @@ fn tokens(specs: &Specs, args: &Args) -> Run<()> {
     Ok(())
 }
 
+fn statement(specs: &Specs, args: &Args) -> Run<()> {
+    let profile = profile(specs, args)?;
+    let sql = input(args)?;
+    let mut out = Vec::new();
+    for unit in profile.split(&sql)? {
+        let text = &sql[unit.start..unit.end];
+        // A command of the client program is no statement.
+        let statements = if unit.kind == UnitKind::ClientCommand {
+            Vec::new()
+        } else {
+            profile.classify(text)?
+        };
+        if args.json {
+            out.push(
+                json!({"kind": unit.kind.as_str(), "start": unit.start, "sql": text,
+                "statements": if unit.kind == UnitKind::ClientCommand { json!([]) }
+                              else { parse_json(&profile.classify_json(text)?) }}),
+            );
+            continue;
+        }
+        println!("-- {} {}-{}", unit.kind.as_str(), unit.start, unit.end);
+        for s in statements {
+            println!("{}", &text[s.start..s.end]);
+            match s.info {
+                None => println!("  unknown statement"),
+                Some(i) => {
+                    let changes = i.changes.names();
+                    println!(
+                        "  {} (rule {}): rows {}, writes {}, transaction {}{}",
+                        i.class,
+                        i.rule,
+                        i.rows.as_str(),
+                        i.writes.as_str(),
+                        i.transaction.as_str(),
+                        if changes.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", changes {}", changes.join(", "))
+                        }
+                    );
+                }
+            }
+        }
+    }
+    if args.json {
+        print_json(&Value::Array(out));
+    }
+    Ok(())
+}
+
+fn errors(specs: &Specs, args: &Args) -> Run<()> {
+    let profile = profile(specs, args)?;
+    let mut error = ServerError::default();
+    for (name, value) in &args.params {
+        let number = || {
+            value
+                .parse::<u32>()
+                .map(Some)
+                .map_err(|_| Fail::Input(format!("--param {name}: not a number: {value:?}")))
+        };
+        match name.as_str() {
+            "code" => error.code = Some(value),
+            "message" => error.message = Some(value),
+            "position" => error.position = number()?,
+            "line" => error.line = number()?,
+            "severity" => error.severity = number()?,
+            _ => {
+                return Err(Fail::Input(format!(
+                    "unknown parameter {name:?}; an error has code, message, position, line, severity"
+                )));
+            }
+        }
+    }
+    let sql = if args.sql.is_some() || args.file.is_some() {
+        Some(input(args)?)
+    } else {
+        None
+    };
+    if args.json {
+        let mut out = json!({"error": parse_json(&profile.error_info_json(&error))});
+        if let Some(sql) = &sql {
+            out["location"] = parse_json(&profile.locate_error_json(sql, &error)?);
+        }
+        print_json(&out);
+        return Ok(());
+    }
+    let info = profile.error_info(&error);
+    println!("class: {}", info.class);
+    let retry = info.retry.map(|r| r.as_str());
+    for (label, value) in [
+        ("name", info.name),
+        ("sqlstate", info.sqlstate),
+        ("kind", info.kind),
+        ("retry the", retry),
+        ("rule", info.rule),
+    ] {
+        if let Some(value) = value {
+            println!("{label}: {value}");
+        }
+    }
+    let Some(sql) = sql else { return Ok(()) };
+    match profile.locate_error(&sql, &error)? {
+        None => println!("location: unknown"),
+        Some(l) => match l.range {
+            None => println!("location: none (rule {})", l.rule),
+            Some((start, end)) => println!(
+                "location: {start}-{end} {:?} (rule {}{})",
+                &sql[start..end],
+                l.rule,
+                if l.hint { ", a hint only" } else { "" }
+            ),
+        },
+    }
+    Ok(())
+}
+
 fn highlight(specs: &Specs, args: &Args) -> Run<()> {
     let profile = profile(specs, args)?;
     let sql = input(args)?;
@@ -781,6 +902,8 @@ fn run(args: &Args) -> Run<()> {
         "tokens" => tokens(&specs, args),
         "split" => split(&specs, args),
         "highlight" => highlight(&specs, args),
+        "statement" => statement(&specs, args),
+        "errors" => errors(&specs, args),
         "query" => query(&specs, args),
         "operation" => operation(&specs, args),
         "detect" => detect(&specs, args),

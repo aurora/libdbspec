@@ -98,6 +98,9 @@ Until then QueryMole can offer keyword completion from the profile's keyword lis
    derived from it: returns rows, reads / writes, implicit commit, allowed in a transaction, changes the session
    (`USE`, `SET`).
 
+Done (ABI 0.9): `dbspec_profile_locate_error`, `dbspec_profile_error_info`, `dbspec_profile_classify`, conformant with
+`dbspecs show errors` / `show statement`.
+
 ## 4. Syntax check with positions
 
 *Both; the largest step, in database-specs first.* Today database-specs has about fifteen curated grammars per

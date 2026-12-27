@@ -68,6 +68,13 @@ type
     function TokensJson(const Sql: string): string;
     function SplitJson(const Sql: string): string;
     function HighlightJson(const Sql: string): string;
+    { Where in Sql (the statement exactly as sent) the server says Error is; an unknown location is no failure. }
+    function LocateError(const Sql: string; const Error: TDbServerError): TDbErrorLocation;
+    { The class of an error, whether a retry can succeed, its symbolic name. }
+    function ErrorInfo(const Error: TDbServerError): TDbErrorInfo;
+    { The statements of one unit (after Split) with class and facts: one, unless the unit is a batch. }
+    function Classify(const Sql: string): TDbStatementInfoArray;
+    function ClassifyJson(const Sql: string): string;
     { Quoted for the dialect and the session settings; raises (DBSPEC_STATUS_INVALID_VALUE) rather than change a
       value the dialect cannot write. }
     function QuoteIdentifier(const Name: string): string;
@@ -125,6 +132,9 @@ function DbSpecVersion: string;
 
 { database-specs' name of a token class ('keyword.reserved'). Loads the library. }
 function TokenClassName(C: TDbTokenClass): string;
+
+{ A server error with its code and message; the protocol's fields unset. }
+function DbServerError(const Code, Message: string): TDbServerError;
 
 implementation
 
@@ -256,6 +266,42 @@ function TokenClassName(C: TDbTokenClass): string;
 begin
   DbSpecLoad;
   Result := FromUtf8(dbspec_token_class_name(Ord(C)));
+end;
+
+function DbServerError(const Code, Message: string): TDbServerError;
+begin
+  Result.Code := Code;
+  Result.Message := Message;
+  Result.HasPosition := False;
+  Result.Position := 0;
+  Result.HasLine := False;
+  Result.Line := 0;
+  Result.HasSeverity := False;
+  Result.Severity := 0;
+end;
+
+{ Code and Message are Error's strings as UTF-8; they must outlive the result. }
+function NativeError(const Error: TDbServerError; const Code, Message: UTF8String): DbspecServerError;
+begin
+  Result.code := nil;
+  if Code <> '' then
+    Result.code := PAnsiChar(Code);
+  Result.message := nil;
+  if Message <> '' then
+    Result.message := PAnsiChar(Message);
+  Result.has_position := Error.HasPosition;
+  Result.position := Error.Position;
+  Result.has_line := Error.HasLine;
+  Result.line := Error.Line;
+  Result.has_severity := Error.HasSeverity;
+  Result.severity := Error.Severity;
+end;
+
+function ToRange(V, Last: Int32; const What: string): Integer;
+begin
+  if (V < 0) or (V > Last) then
+    Unexpected(What, V);
+  Result := V;
 end;
 
 { nil for '' (the dialect's terminator). }
@@ -589,6 +635,100 @@ begin
   finally
     dbspec_highlight_list_free(List);
   end;
+end;
+
+function TDbProfile.LocateError(const Sql: string; const Error: TDbServerError): TDbErrorLocation;
+var
+  U, Code, Message: UTF8String;
+  E: DbspecServerError;
+  L: DbspecErrorLocation;
+  X: TDbIndexer;
+begin
+  U := ToUtf8(Sql);
+  Code := ToUtf8(Error.Code);
+  Message := ToUtf8(Error.Message);
+  E := NativeError(Error, Code, Message);
+  Check(dbspec_profile_locate_error(FHandle, SqlPtr(U), Length(U), @E, @L));
+  InitIndexer(X, U);
+  Result.Located := L.located;
+  Result.StartByte := L.start;
+  Result.EndByte := L.end_;
+  Result.StartIndex := IndexOf(X, L.start);
+  Result.EndIndex := IndexOf(X, L.end_);
+  Result.Hint := L.hint;
+end;
+
+function TDbProfile.ErrorInfo(const Error: TDbServerError): TDbErrorInfo;
+var
+  Code, Message: UTF8String;
+  E: DbspecServerError;
+  Info: PDbspecErrorInfo;
+  D: DbspecErrorDetails;
+begin
+  Code := ToUtf8(Error.Code);
+  Message := ToUtf8(Error.Message);
+  E := NativeError(Error, Code, Message);
+  Check(dbspec_profile_error_info(FHandle, @E, @Info));
+  try
+    Check(dbspec_error_info_get(Info, @D));
+    Result.ErrorClass := FromUtf8(D.error_class);
+    Result.Retry := TDbRetry(ToRange(D.retry, Ord(High(TDbRetry)), 'retry'));
+    Result.Name := FromUtf8(D.name);
+    Result.SqlState := FromUtf8(D.sqlstate);
+    Result.Kind := FromUtf8(D.kind);
+    Result.HasSeverity := D.has_severity;
+    Result.Severity := D.severity;
+  finally
+    dbspec_error_info_free(Info);
+  end;
+end;
+
+function TDbProfile.Classify(const Sql: string): TDbStatementInfoArray;
+var
+  U: UTF8String;
+  List: PDbspecStatementInfoList;
+  I, N: dbspec_size_t;
+  S: DbspecStatementInfo;
+  X: TDbIndexer;
+begin
+  Result := nil;
+  U := ToUtf8(Sql);
+  InitIndexer(X, U);
+  Check(dbspec_profile_classify(FHandle, SqlPtr(U), Length(U), @List));
+  try
+    N := dbspec_statement_info_list_len(List);
+    SetLength(Result, N);
+    if N = 0 then
+      Exit;
+    for I := 0 to N - 1 do
+    begin
+      Check(dbspec_statement_info_list_get(List, I, @S));
+      Result[I].StatementClass := FromUtf8(S.statement_class);
+      Result[I].StartByte := S.start;
+      Result[I].EndByte := S.end_;
+      Result[I].StartIndex := IndexOf(X, S.start);
+      Result[I].EndIndex := IndexOf(X, S.end_);
+      Result[I].Rows := TDbStatementRows(ToRange(S.rows, Ord(High(TDbStatementRows)), 'rows'));
+      Result[I].Writes := TDbStatementWrites(ToRange(S.writes, Ord(High(TDbStatementWrites)), 'writes'));
+      Result[I].Transaction := TDbStatementTransaction(
+        ToRange(S.transaction, Ord(High(TDbStatementTransaction)), 'transaction'));
+      Result[I].ChangesSchema := S.changes_schema;
+      Result[I].ChangesSettings := S.changes_settings;
+      Result[I].ChangesTransaction := S.changes_transaction;
+    end;
+  finally
+    dbspec_statement_info_list_free(List);
+  end;
+end;
+
+function TDbProfile.ClassifyJson(const Sql: string): string;
+var
+  U: UTF8String;
+  P: PAnsiChar;
+begin
+  U := ToUtf8(Sql);
+  Check(dbspec_profile_classify_json(FHandle, SqlPtr(U), Length(U), @P));
+  Result := TakeString(P);
 end;
 
 function TDbProfile.HighlightJson(const Sql: string): string;

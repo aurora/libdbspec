@@ -20,13 +20,15 @@ use crate::lexer::{Token, TokenKind, Unit, UnitKind, unit_at};
 use crate::operation::{Method, OperationImpl};
 use crate::profile::{KeywordStatus, Profile, Support};
 use crate::query::{Cell, PlaceholderStyle, QueryVariant};
+use crate::server_error::{Retry, ServerError};
 use crate::specs::Specs;
+use crate::statement::{ClassifiedStatement, StatementRows, StatementTransaction, StatementWrites};
 use crate::version::Version;
 
 /// Major version of the C ABI. Changes only when the ABI breaks; `0` while the ABI is not stable yet.
 pub const DBSPEC_ABI_VERSION_MAJOR: u32 = 0;
 /// Minor version of the C ABI. Grows when functions are added within one major version.
-pub const DBSPEC_ABI_VERSION_MINOR: u32 = 8;
+pub const DBSPEC_ABI_VERSION_MINOR: u32 = 9;
 
 /// A loaded bundle. Immutable; one handle may be used from several threads at the same time.
 pub struct DbspecSpecs {
@@ -2336,6 +2338,554 @@ pub unsafe extern "C" fn dbspec_operation_render_json(
     })
 }
 
+/// An error as the server or the client library reported it. Zero-initialise it and set what there is.
+/// Since ABI 0.9.
+#[repr(C)]
+pub struct DbspecServerError {
+    /// The error number as decimal text (`"1064"`), or the SQLSTATE where the engine identifies errors by it
+    /// (PostgreSQL: `"42601"`). NULL if unknown.
+    pub code: *const c_char,
+    /// The message as the server sent it, nothing a driver adds; NULL if there is none. Bytes that are not valid
+    /// UTF-8 are read as replacement characters (servers cut messages inside a character).
+    pub message: *const c_char,
+    /// The protocol's position is set: 1-based, in characters (PostgreSQL's `P` field).
+    pub has_position: bool,
+    pub position: u32,
+    /// The protocol's line is set (SQL Server's ERROR token). Leave it out if the error came from a procedure.
+    pub has_line: bool,
+    pub line: u32,
+    /// The protocol's severity is set (SQL Server's ERROR token).
+    pub has_severity: bool,
+    pub severity: u32,
+}
+
+/// The strings of a `DbspecServerError`, owned: the message may need decoding.
+struct ServerErrorArg<'a> {
+    code: Option<&'a str>,
+    message: Option<std::borrow::Cow<'a, str>>,
+    position: Option<u32>,
+    line: Option<u32>,
+    severity: Option<u32>,
+}
+
+impl ServerErrorArg<'_> {
+    fn get(&self) -> ServerError<'_> {
+        ServerError {
+            code: self.code,
+            message: self.message.as_deref(),
+            position: self.position,
+            line: self.line,
+            severity: self.severity,
+        }
+    }
+}
+
+/// # Safety
+/// `ptr` must be NULL or point to an initialised `DbspecServerError` whose strings are NULL or NUL-terminated.
+unsafe fn server_error_arg<'a>(ptr: *const DbspecServerError) -> Result<ServerErrorArg<'a>> {
+    // SAFETY: valid per the caller's contract when non-NULL.
+    let e = unsafe { ptr.as_ref() }
+        .ok_or_else(|| Error::InvalidArgument("error is NULL".to_owned()))?;
+    let code = if e.code.is_null() {
+        None
+    } else {
+        // SAFETY: forwarded caller contract.
+        Some(unsafe { str_arg(e.code, "error code") }?)
+    };
+    let message = if e.message.is_null() {
+        None
+    } else {
+        // SAFETY: NUL-terminated per the caller's contract.
+        Some(unsafe { CStr::from_ptr(e.message) }.to_string_lossy())
+    };
+    Ok(ServerErrorArg {
+        code,
+        message,
+        position: e.has_position.then_some(e.position),
+        line: e.has_line.then_some(e.line),
+        severity: e.has_severity.then_some(e.severity),
+    })
+}
+
+/// Where in a statement an error is (`dbspec_profile_locate_error`). Since ABI 0.9.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DbspecErrorLocation {
+    /// False: the location is unknown, or the error has none; the other fields are then 0.
+    pub located: bool,
+    /// Bytes `start..end` of the statement; empty after the last token when the statement ended too early.
+    pub start: usize,
+    pub end: usize,
+    /// The range is the only name in the statement that the message names, not a position the server sent; the error
+    /// can come from a routine, trigger or view the statement ran. Show it as a weaker hint.
+    pub hint: bool,
+}
+
+/// Where in `len` bytes of UTF-8 SQL at `sql` the server says `error` is (database-specs README, "Server errors").
+/// `sql` is the statement exactly as it was sent: one unit after splitting. An unknown location is no failure:
+/// `out->located` is false (also for messages that are not in English). Since ABI 0.9.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `sql` valid for reads of `len` bytes (NULL only if `len` is 0); `error`
+/// NULL or an initialised `DbspecServerError` whose strings are NULL or NUL-terminated; `out` NULL or valid for
+/// writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_locate_error(
+    profile: *const DbspecProfile,
+    sql: *const c_char,
+    len: usize,
+    error: *const DbspecServerError,
+    out: *mut DbspecErrorLocation,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = DbspecErrorLocation::default();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let sql = unsafe { input_arg(sql, len) }?;
+        // SAFETY: forwarded caller contract.
+        let error = unsafe { server_error_arg(error) }?;
+        if let Some(location) = profile.profile()?.locate_error(sql, &error.get())?
+            && let Some((start, end)) = location.range
+        {
+            *out = DbspecErrorLocation {
+                located: true,
+                start,
+                end,
+                hint: location.hint,
+            };
+        }
+        Ok(())
+    })
+}
+
+/// The location as JSON, like the `location` of `dbspecs show errors --sql --json`: `{"start", "end", "text", "rule",
+/// "hint"?}`, `{"rule"}` for an error without a location, `null` for an unknown one. Since ABI 0.9.
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// As `dbspec_profile_locate_error`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_locate_error_json(
+    profile: *const DbspecProfile,
+    sql: *const c_char,
+    len: usize,
+    error: *const DbspecServerError,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let sql = unsafe { input_arg(sql, len) }?;
+        // SAFETY: forwarded caller contract.
+        let error = unsafe { server_error_arg(error) }?;
+        *out = into_c_string(profile.profile()?.locate_error_json(sql, &error.get())?)?;
+        Ok(())
+    })
+}
+
+/// What has to be repeated for a retry to succeed. Since ABI 0.9.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbspecRetry {
+    /// Nothing says that a retry helps.
+    None = 0,
+    /// The statement: only it was rolled back.
+    Statement = 1,
+    /// The whole transaction: it was rolled back.
+    Transaction = 2,
+}
+
+/// The class of an error and its entry in the version's code list (`dbspec_error_info_get`). The strings are valid
+/// until the info is freed. Since ABI 0.9.
+#[repr(C)]
+pub struct DbspecErrorDetails {
+    /// `deadlock`, `duplicate-key`, `connection-lost`, `syntax`, ... (database-specs README, "Error catalogue and
+    /// classes"; the list can grow); `other` if no rule matches. Never NULL.
+    pub error_class: *const c_char,
+    pub retry: DbspecRetry,
+    /// The symbolic name (`ER_DUP_ENTRY`, `unique_violation`), or NULL.
+    pub name: *const c_char,
+    /// The SQLSTATE the code list gives for the code, or NULL.
+    pub sqlstate: *const c_char,
+    /// `client` (a code of the client library), `warning`, `success`, or NULL for a server error.
+    pub kind: *const c_char,
+    /// The code's default severity is known (SQL Server).
+    pub has_severity: bool,
+    pub severity: u32,
+}
+
+/// What an error is (`dbspec_profile_error_info`). Immutable.
+pub struct DbspecErrorInfo {
+    class: CString,
+    retry: DbspecRetry,
+    name: Option<CString>,
+    sqlstate: Option<CString>,
+    kind: Option<CString>,
+    severity: Option<u32>,
+}
+
+/// What `error` is: its class, whether a retry can succeed, its symbolic name. A code that is not in the lists is no
+/// failure: the class is then `other` or what the rules say, without a name. Since ABI 0.9.
+///
+/// On success `*out` receives an info to free with `dbspec_error_info_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `error` NULL or an initialised `DbspecServerError` whose strings are NULL
+/// or NUL-terminated; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_error_info(
+    profile: *const DbspecProfile,
+    error: *const DbspecServerError,
+    out: *mut *mut DbspecErrorInfo,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let error = unsafe { server_error_arg(error) }?;
+        let profile = profile.profile()?;
+        let info = profile.error_info(&error.get());
+        let text = |s: Option<&str>| s.map(c_string).transpose();
+        *out = Box::into_raw(Box::new(DbspecErrorInfo {
+            class: c_string(info.class)?,
+            retry: match info.retry {
+                None => DbspecRetry::None,
+                Some(Retry::Statement) => DbspecRetry::Statement,
+                Some(Retry::Transaction) => DbspecRetry::Transaction,
+            },
+            name: text(info.name)?,
+            sqlstate: text(info.sqlstate)?,
+            kind: text(info.kind)?,
+            severity: info.severity,
+        }));
+        Ok(())
+    })
+}
+
+/// The details of an error info, written to `*out`.
+///
+/// # Safety
+/// `info` must be NULL or a live info; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_error_info_get(
+    info: *const DbspecErrorInfo,
+    out: *mut DbspecErrorDetails,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        // SAFETY: a live info per the caller's contract when non-NULL.
+        let info = unsafe { info.as_ref() }
+            .ok_or_else(|| Error::InvalidArgument("info is NULL".to_owned()))?;
+        let text = |s: &Option<CString>| s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        *out = DbspecErrorDetails {
+            error_class: info.class.as_ptr(),
+            retry: info.retry,
+            name: text(&info.name),
+            sqlstate: text(&info.sqlstate),
+            kind: text(&info.kind),
+            has_severity: info.severity.is_some(),
+            severity: info.severity.unwrap_or(0),
+        };
+        Ok(())
+    })
+}
+
+/// Frees an error info. NULL is ignored.
+///
+/// # Safety
+/// `info` must be NULL or an info from `dbspec_profile_error_info` that has not been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_error_info_free(info: *mut DbspecErrorInfo) {
+    if !info.is_null() {
+        // SAFETY: allocated by `Box::into_raw`, per the caller's contract.
+        drop(unsafe { Box::from_raw(info) });
+    }
+}
+
+/// The error info as JSON, like the `error` of `dbspecs show errors --param code= --json` without its code:
+/// `{"class", "retry"?, "rule"?, "name"?, "sqlstate"?, "kind"?, "severity"?}`. Since ABI 0.9.
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// As `dbspec_profile_error_info`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_error_info_json(
+    profile: *const DbspecProfile,
+    error: *const DbspecServerError,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let error = unsafe { server_error_arg(error) }?;
+        *out = into_c_string(profile.profile()?.error_info_json(&error.get()))?;
+        Ok(())
+    })
+}
+
+/// Whether a statement returns a result set. Since ABI 0.9.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbspecStatementRows {
+    /// The statement is unknown.
+    Unknown = 0,
+    No = 1,
+    Yes = 2,
+    /// On its arguments or the routine it calls.
+    Depends = 3,
+}
+
+/// What a statement writes. Since ABI 0.9.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbspecStatementWrites {
+    /// The statement is unknown.
+    Unknown = 0,
+    No = 1,
+    /// Rows.
+    Data = 2,
+    /// Objects, privileges, persisted settings.
+    Schema = 3,
+    Depends = 4,
+}
+
+/// How a statement behaves in an open transaction. Since ABI 0.9.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbspecStatementTransaction {
+    /// The statement is unknown.
+    Unknown = 0,
+    /// It runs, ROLLBACK undoes it.
+    Transactional = 1,
+    /// It runs, ROLLBACK does not undo it, the transaction stays open.
+    NonTransactional = 2,
+    /// It commits the open transaction (MySQL DDL), even if it fails.
+    ImplicitCommit = 3,
+    /// It fails inside a transaction.
+    NotAllowed = 4,
+    /// It begins, ends or marks a transaction.
+    Control = 5,
+    Depends = 6,
+}
+
+/// A statement of a unit with its class and facts (`dbspec_profile_classify`). The strings are valid until the list
+/// is freed. Since ABI 0.9.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DbspecStatementInfo {
+    /// Bytes `start..end` of the input.
+    pub start: usize,
+    pub end: usize,
+    /// `dml.select`, `ddl.create-table`, `admin.show`, ... (the list grows with database-specs); NULL for an unknown
+    /// statement, whose facts are all UNKNOWN.
+    pub statement_class: *const c_char,
+    /// Where the main statement starts (after a WITH clause, parentheses); `start` for an unknown statement.
+    pub main_start: usize,
+    pub rows: DbspecStatementRows,
+    pub writes: DbspecStatementWrites,
+    pub transaction: DbspecStatementTransaction,
+    /// It changes the current schema or database (`USE`).
+    pub changes_schema: bool,
+    /// It changes session settings (`SET`).
+    pub changes_settings: bool,
+    /// It changes the state of the transaction (`BEGIN`, `COMMIT`, `SET autocommit`).
+    pub changes_transaction: bool,
+}
+
+/// The statements of a unit (`dbspec_profile_classify`). Immutable.
+pub struct DbspecStatementInfoList {
+    statements: Vec<DbspecStatementInfo>,
+    /// Owns the strings the statements point to.
+    _classes: Vec<CString>,
+}
+
+// SAFETY: the raw pointers point into `_classes`, which the list owns and never changes.
+unsafe impl Send for DbspecStatementInfoList {}
+// SAFETY: as above; the list is immutable.
+unsafe impl Sync for DbspecStatementInfoList {}
+
+impl DbspecStatementInfoList {
+    fn new(statements: &[ClassifiedStatement<'_>]) -> Result<Self> {
+        let mut classes = Vec::new();
+        let mut out = Vec::with_capacity(statements.len());
+        for s in statements {
+            let mut info = DbspecStatementInfo {
+                start: s.start,
+                end: s.end,
+                statement_class: std::ptr::null(),
+                main_start: s.start,
+                rows: DbspecStatementRows::Unknown,
+                writes: DbspecStatementWrites::Unknown,
+                transaction: DbspecStatementTransaction::Unknown,
+                changes_schema: false,
+                changes_settings: false,
+                changes_transaction: false,
+            };
+            if let Some(i) = &s.info {
+                use DbspecStatementTransaction as T;
+                let class = c_string(i.class)?;
+                info.statement_class = class.as_ptr();
+                classes.push(class);
+                info.main_start = i.main_start;
+                info.rows = match i.rows {
+                    StatementRows::No => DbspecStatementRows::No,
+                    StatementRows::Yes => DbspecStatementRows::Yes,
+                    StatementRows::Depends => DbspecStatementRows::Depends,
+                };
+                info.writes = match i.writes {
+                    StatementWrites::No => DbspecStatementWrites::No,
+                    StatementWrites::Data => DbspecStatementWrites::Data,
+                    StatementWrites::Schema => DbspecStatementWrites::Schema,
+                    StatementWrites::Depends => DbspecStatementWrites::Depends,
+                };
+                info.transaction = match i.transaction {
+                    StatementTransaction::Transactional => T::Transactional,
+                    StatementTransaction::NonTransactional => T::NonTransactional,
+                    StatementTransaction::ImplicitCommit => T::ImplicitCommit,
+                    StatementTransaction::NotAllowed => T::NotAllowed,
+                    StatementTransaction::Control => T::Control,
+                    StatementTransaction::Depends => T::Depends,
+                };
+                info.changes_schema = i.changes.current_schema;
+                info.changes_settings = i.changes.settings;
+                info.changes_transaction = i.changes.transaction;
+            }
+            out.push(info);
+        }
+        Ok(DbspecStatementInfoList {
+            statements: out,
+            _classes: classes,
+        })
+    }
+}
+
+/// The statements of one unit as a client sends it (after splitting), each with its class and what a client needs to
+/// know before it sends it (database-specs README, "Statement classification"): one, unless the dialect's unit is a
+/// batch; none for a unit without words or an engine without rules. Since ABI 0.9.
+///
+/// On success `*out` receives a list to free with `dbspec_statement_info_list_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `sql` valid for reads of `len` bytes (NULL only if `len` is 0);
+/// `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_classify(
+    profile: *const DbspecProfile,
+    sql: *const c_char,
+    len: usize,
+    out: *mut *mut DbspecStatementInfoList,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let sql = unsafe { input_arg(sql, len) }?;
+        let profile = profile.profile()?;
+        *out = Box::into_raw(Box::new(DbspecStatementInfoList::new(
+            &profile.classify(sql)?,
+        )?));
+        Ok(())
+    })
+}
+
+/// The number of statements in a list; 0 for NULL.
+///
+/// # Safety
+/// `list` must be NULL or a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_statement_info_list_len(
+    list: *const DbspecStatementInfoList,
+) -> usize {
+    // SAFETY: a live list per the caller's contract when non-NULL.
+    unsafe { list.as_ref() }.map_or(0, |l| l.statements.len())
+}
+
+/// Statement number `index` (from 0), copied to `*out`.
+///
+/// # Safety
+/// `list` must be NULL or a live list; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_statement_info_list_get(
+    list: *const DbspecStatementInfoList,
+    index: usize,
+    out: *mut DbspecStatementInfo,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        // SAFETY: a live list per the caller's contract when non-NULL.
+        let list = unsafe { list.as_ref() }
+            .ok_or_else(|| Error::InvalidArgument("list is NULL".to_owned()))?;
+        *out = *list.statements.get(index).ok_or_else(|| {
+            Error::InvalidArgument(format!(
+                "index {index} >= statement count {}",
+                list.statements.len()
+            ))
+        })?;
+        Ok(())
+    })
+}
+
+/// Frees a statement info list. NULL is ignored.
+///
+/// # Safety
+/// `list` must be NULL or a list from `dbspec_profile_classify` that has not been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_statement_info_list_free(list: *mut DbspecStatementInfoList) {
+    if !list.is_null() {
+        // SAFETY: allocated by `Box::into_raw`, per the caller's contract.
+        drop(unsafe { Box::from_raw(list) });
+    }
+}
+
+/// The statements as JSON, like the `statements` of `dbspecs show statement --json`: `[{"start", "end", "statement":
+/// {"class", "rule", "start", "rows", "writes", "transaction", "changes"?} or null}]`, offsets in bytes.
+/// Since ABI 0.9.
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// As `dbspec_profile_classify`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_classify_json(
+    profile: *const DbspecProfile,
+    sql: *const c_char,
+    len: usize,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let sql = unsafe { input_arg(sql, len) }?;
+        *out = into_c_string(profile.profile()?.classify_json(sql)?)?;
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2748,6 +3298,131 @@ mod tests {
             DbspecStatus::NotFound
         );
         unsafe { dbspec_unit_list_free(empty) };
+        unsafe { dbspec_profile_free(profile) };
+    }
+
+    /// ABI 0.9: error location and class, statement classification.
+    #[test]
+    fn errors_and_statements() {
+        let (status, handle) = load(
+            r#"{"format_version": 8, "engines": {"e": {"name": "E", "lexical": "l"}},
+                "lexical": {"l": {
+                    "identifiers": {"quotes": [], "word_pattern": "[a-z_]+"},
+                    "numbers": [{"pattern": "[0-9]+", "kind": "integer"}],
+                    "statements": {"terminator": ";"}}},
+                "errors": {"e": {
+                    "location": [{"id": "near", "codes": [7], "pattern": "near '([^']*)'", "kind": "near-text"}],
+                    "classes": [{"id": "dup", "class": "duplicate-key", "codes": [9], "retry": "statement"}]}},
+                "error_codes": {"e": {"versions": ["1"], "codes": [
+                    {"code": 9, "name": "E_DUP", "versions": [{"since": "1"}]}]}},
+                "statements": {"e": {"rules": [{"id": "use", "class": "session.use", "match": [["USE", "<name>"]],
+                    "rows": "no", "writes": "no", "transaction": "implicit-commit", "changes": ["current-schema"]}]}}}"#,
+        );
+        assert_eq!(status, DbspecStatus::Ok, "{:?}", last_error());
+        let mut profile = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_profile_new(handle, c"e".as_ptr(), 1, 0, 0, &mut profile) },
+            DbspecStatus::Ok
+        );
+        unsafe { dbspec_specs_free(handle) };
+
+        // The message ends in a byte that is not UTF-8.
+        let mut error = DbspecServerError {
+            code: c"7".as_ptr(),
+            message: c"near 'x y' \xff".as_ptr(),
+            has_position: false,
+            position: 0,
+            has_line: false,
+            line: 0,
+            has_severity: false,
+            severity: 0,
+        };
+        let sql = "a x y";
+        let mut location = DbspecErrorLocation::default();
+        let mut locate = |error: &DbspecServerError| {
+            let status = unsafe {
+                dbspec_profile_locate_error(
+                    profile,
+                    sql.as_ptr().cast(),
+                    sql.len(),
+                    error,
+                    &mut location,
+                )
+            };
+            (status, location)
+        };
+        let (status, found) = locate(&error);
+        assert_eq!(status, DbspecStatus::Ok, "{:?}", last_error());
+        assert!(found.located && !found.hint);
+        assert_eq!(&sql[found.start..found.end], "x");
+        error.code = c"8".as_ptr();
+        assert_eq!(
+            locate(&error),
+            (DbspecStatus::Ok, DbspecErrorLocation::default())
+        );
+
+        error.code = c"9".as_ptr();
+        let mut info = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_profile_error_info(profile, &error, &mut info) },
+            DbspecStatus::Ok
+        );
+        let mut details = unsafe { std::mem::zeroed::<DbspecErrorDetails>() };
+        assert_eq!(
+            unsafe { dbspec_error_info_get(info, &mut details) },
+            DbspecStatus::Ok
+        );
+        let text = |p| unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_owned();
+        assert_eq!(text(details.error_class), "duplicate-key");
+        assert_eq!(text(details.name), "E_DUP");
+        assert_eq!(details.retry, DbspecRetry::Statement);
+        assert!(details.sqlstate.is_null() && details.kind.is_null() && !details.has_severity);
+        unsafe { dbspec_error_info_free(info) };
+        unsafe { dbspec_error_info_free(ptr::null_mut()) };
+        assert_eq!(
+            unsafe { dbspec_profile_error_info(profile, ptr::null(), &mut info) },
+            DbspecStatus::InvalidArgument
+        );
+        assert!(info.is_null());
+
+        let classify = |sql: &str| {
+            let mut list = ptr::null_mut();
+            assert_eq!(
+                unsafe {
+                    dbspec_profile_classify(profile, sql.as_ptr().cast(), sql.len(), &mut list)
+                },
+                DbspecStatus::Ok
+            );
+            list
+        };
+        let list = classify("use shop;");
+        assert_eq!(unsafe { dbspec_statement_info_list_len(list) }, 1);
+        let mut statement = unsafe { std::mem::zeroed::<DbspecStatementInfo>() };
+        assert_eq!(
+            unsafe { dbspec_statement_info_list_get(list, 0, &mut statement) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(text(statement.statement_class), "session.use");
+        assert_eq!((statement.start, statement.end), (0, 8));
+        assert_eq!(statement.rows, DbspecStatementRows::No);
+        assert_eq!(
+            statement.transaction,
+            DbspecStatementTransaction::ImplicitCommit
+        );
+        assert!(statement.changes_schema && !statement.changes_settings);
+        assert_eq!(
+            unsafe { dbspec_statement_info_list_get(list, 1, &mut statement) },
+            DbspecStatus::InvalidArgument
+        );
+        unsafe { dbspec_statement_info_list_free(list) };
+        let list = classify("other");
+        assert_eq!(
+            unsafe { dbspec_statement_info_list_get(list, 0, &mut statement) },
+            DbspecStatus::Ok
+        );
+        assert!(statement.statement_class.is_null());
+        assert_eq!(statement.rows, DbspecStatementRows::Unknown);
+        unsafe { dbspec_statement_info_list_free(list) };
         unsafe { dbspec_profile_free(profile) };
     }
 

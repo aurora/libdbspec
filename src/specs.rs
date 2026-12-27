@@ -16,10 +16,14 @@ use crate::lexical::{Lexical, LexicalDoc};
 use crate::operation::{Operation, OperationDoc};
 use crate::profile::Support;
 use crate::query::{Query, QueryDoc};
+use crate::server_error::{ErrorCodes, ErrorCodesDoc, ErrorRules, ErrorsDoc};
+use crate::statement::{StatementRules, StatementsDoc};
 use crate::version::{Range, Version, parse_components};
 
 /// `format_version`s of the bundle this library implements (database-specs `BUNDLE-FORMAT.md`).
-pub const SUPPORTED_FORMAT_VERSIONS: &[u64] = &[3, 4, 5, 6, 7, 8];
+///
+/// Not 4: its error lists have another layout than the one read here (changed in 5; 3 has none).
+pub const SUPPORTED_FORMAT_VERSIONS: &[u64] = &[3, 5, 6, 7, 8];
 
 /// The loaded bundle. Immutable after loading; `Send + Sync`, so one instance can serve every thread.
 #[derive(Debug)]
@@ -41,6 +45,9 @@ pub struct Specs {
     pub(crate) function_lists: BTreeMap<String, FunctionList>,
     /// Keywords of each engine's grammars (`syntax`), for the context rules.
     pub(crate) grammar_keywords: BTreeMap<String, HashSet<String>>,
+    pub(crate) errors: BTreeMap<String, ErrorRules>,
+    pub(crate) error_codes: BTreeMap<String, ErrorCodes>,
+    pub(crate) statements: BTreeMap<String, StatementRules>,
 }
 
 /// What the library keeps of an engine.
@@ -126,6 +133,12 @@ struct BundleDoc {
     functions: BTreeMap<String, FunctionListDoc>,
     #[serde(default)]
     syntax: BTreeMap<String, SyntaxDoc>,
+    #[serde(default)]
+    errors: BTreeMap<String, ErrorsDoc>,
+    #[serde(default)]
+    error_codes: BTreeMap<String, ErrorCodesDoc>,
+    #[serde(default)]
+    statements: BTreeMap<String, StatementsDoc>,
 }
 
 #[derive(Deserialize, Default)]
@@ -329,8 +342,26 @@ impl Specs {
             .into_iter()
             .map(|(id, f)| Ok((id.clone(), FunctionList::from_doc(&id, f)?)))
             .collect::<Result<_>>()?;
+        let errors = doc
+            .errors
+            .into_iter()
+            .map(|(id, e)| Ok((id.clone(), ErrorRules::from_doc(&id, e)?)))
+            .collect::<Result<_>>()?;
+        let error_codes = doc
+            .error_codes
+            .into_iter()
+            .map(|(id, e)| Ok((id.clone(), ErrorCodes::from_doc(&id, e)?)))
+            .collect::<Result<_>>()?;
+        let statements = doc
+            .statements
+            .into_iter()
+            .map(|(id, s)| Ok((id.clone(), StatementRules::from_doc(&id, s)?)))
+            .collect::<Result<_>>()?;
         Ok(Specs {
             format_version,
+            errors,
+            error_codes,
+            statements,
             contexts,
             type_lists,
             function_lists,
@@ -455,8 +486,8 @@ mod tests {
     #[test]
     fn skips_sections_it_does_not_read() {
         // Large or deeply nested unknown sections are skipped, whatever their shape.
-        let bundle = br#"{"verification": {"a": [[[{"b": null}]]], "c": "x"}, "errors": [1, "two", {}],
-            "format_version": 3, "engines": {"e": {"name": "E"}}, "statements": {"f": {"forms": []}}}"#;
+        let bundle = br#"{"verification": {"a": [[[{"b": null}]]], "c": "x"}, "later-section": [1, "two", {}],
+            "format_version": 3, "engines": {"e": {"name": "E"}}, "another": {"f": {"forms": []}}}"#;
         let specs = Specs::from_bytes(bundle).unwrap();
         assert_eq!(specs.engine_ids(), ["e"]);
     }

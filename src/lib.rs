@@ -13,7 +13,9 @@ mod lexical;
 mod operation;
 mod profile;
 mod query;
+mod server_error;
 mod specs;
+mod statement;
 mod template;
 mod version;
 
@@ -27,6 +29,11 @@ pub use query::{
     Cell, Placeholder, PlaceholderStyle, QueryParameter, QueryVariant, RenderedQuery, ResultColumn,
     ValueType,
 };
+pub use server_error::{ErrorInfo, ErrorLocation, Retry, ServerError};
 pub use specs::{SUPPORTED_FORMAT_VERSIONS, Specs};
+pub use statement::{
+    ClassifiedStatement, StatementChanges, StatementInfo, StatementRows, StatementTransaction,
+    StatementWrites,
+};
 pub use template::Kind as ParameterKind;
 pub use version::Version;

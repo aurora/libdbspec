@@ -36,6 +36,9 @@ begin
       if U.Kind <> ukClientCommand then Send(U.Sql);       // \G, source: the client's, never sent
     for T in Profile.Highlight(Line) do                    // T.TokenClass, T.StartIndex..T.EndIndex
       Paint(T.StartIndex, T.EndIndex, Colour[T.TokenClass]);
+    Info := Profile.ErrorInfo(DbServerError('1213', Msg));  // Info.ErrorClass 'deadlock', Info.Retry drTransaction
+    Loc := Profile.LocateError(Sql, DbServerError('1064', Msg));  // Loc.Located, Loc.StartIndex..Loc.EndIndex
+    if Profile.Classify(Sql)[0].Transaction = stImplicitCommit then ...;
     if Profile.TryOperation('ddl.add-column', Op) then
     try
       for Sql in Op.Render([DbParam('table', 'shop.orders'), DbParam('column', 'note'),

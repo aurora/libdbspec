@@ -556,7 +556,7 @@ impl HighlightRules {
 /// The index of the list for `want` among tested versions, by the rule the type and function lists use (README,
 /// "Keyword lists"): the same version; else the closest of the same series (the older one on a tie); else the newest
 /// older version.
-fn resolve_listed(versions: &[String], want: Version) -> Option<usize> {
+pub(crate) fn resolve_listed(versions: &[String], want: Version) -> Option<usize> {
     let parsed: Vec<(Vec<u32>, Version)> = versions
         .iter()
         .filter_map(|v| {

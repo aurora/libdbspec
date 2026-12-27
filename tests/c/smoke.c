@@ -122,6 +122,37 @@ int main(int argc, char **argv) {
            dbspec_token_class_name(classified.token_class));
     dbspec_highlight_list_free(classes);
 
+    /* A server error: where it is, what it is. */
+    static const char typo[] = "SELECT 1 FORM t";
+    DbspecServerError error = {0};
+    error.code = "1064";
+    error.message = "You have an error in your SQL syntax; check the manual that corresponds to your MariaDB server "
+                    "version for the right syntax to use near 't' at line 1";
+    DbspecErrorLocation location;
+    CHECK(dbspec_profile_locate_error(profile, typo, strlen(typo), &error, &location) == DBSPEC_STATUS_OK);
+    CHECK(location.located && location.start == 14 && location.end == 15);
+    error.code = "1213";
+    error.message = NULL;
+    DbspecErrorInfo *error_info = NULL;
+    DbspecErrorDetails details;
+    CHECK(dbspec_profile_error_info(profile, &error, &error_info) == DBSPEC_STATUS_OK);
+    CHECK(dbspec_error_info_get(error_info, &details) == DBSPEC_STATUS_OK);
+    CHECK(strcmp(details.error_class, "deadlock") == 0 && details.retry == DBSPEC_RETRY_TRANSACTION);
+    printf("error 1213: %s, %s\n", details.name, details.error_class);
+    dbspec_error_info_free(error_info);
+
+    /* What a statement does before it is sent. */
+    static const char ddl[] = "CREATE TABLE t (a INT)";
+    DbspecStatementInfoList *facts = NULL;
+    DbspecStatementInfo statement;
+    CHECK(dbspec_profile_classify(profile, ddl, strlen(ddl), &facts) == DBSPEC_STATUS_OK);
+    CHECK(dbspec_statement_info_list_len(facts) == 1);
+    CHECK(dbspec_statement_info_list_get(facts, 0, &statement) == DBSPEC_STATUS_OK);
+    CHECK(statement.rows == DBSPEC_STATEMENT_ROWS_NO);
+    CHECK(statement.transaction == DBSPEC_STATEMENT_TRANSACTION_IMPLICIT_COMMIT);
+    printf("statement: %s\n", statement.statement_class);
+    dbspec_statement_info_list_free(facts);
+
     /* Tokens for highlighting; with sql_mode ANSI_QUOTES "x" is an identifier. */
     DbspecProfile *ansi = NULL;
     CHECK(dbspec_profile_with_setting(profile, "sql_mode", "STRICT_TRANS_TABLES,ANSI_QUOTES", &ansi) == DBSPEC_STATUS_OK);

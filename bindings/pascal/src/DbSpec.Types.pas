@@ -109,6 +109,61 @@ type
   end;
   TDbClassifiedTokenArray = array of TDbClassifiedToken;
 
+  { An error as the server or the client library reported it: start with DbServerError(Code, Message), then set what
+    the protocol gives besides. }
+  TDbServerError = record
+    Code: string;            // the number ('1064') or the SQLSTATE (PostgreSQL); '' if unknown
+    Message: string;         // as the server sent it, nothing a driver adds
+    HasPosition: Boolean;    // PostgreSQL's position: 1-based, in characters
+    Position: Cardinal;
+    HasLine: Boolean;        // SQL Server's line; leave it out for an error from a procedure
+    Line: Cardinal;
+    HasSeverity: Boolean;    // SQL Server's severity
+    Severity: Cardinal;
+  end;
+
+  { Where in the statement an error is. Located False: unknown. An empty range is the end of the statement. }
+  TDbErrorLocation = record
+    Located: Boolean;
+    StartByte, EndByte: NativeUInt;
+    StartIndex, EndIndex: NativeUInt;
+    Hint: Boolean;           // only a name the message mentions, not a position the server sent
+  end;
+
+  TDbRetry = (drNone, drStatement, drTransaction);
+
+  { What an error is. ErrorClass: 'deadlock', 'duplicate-key', 'connection-lost', 'syntax', ..., 'other'
+    (database-specs README, "Error catalogue and classes"). }
+  TDbErrorInfo = record
+    ErrorClass: string;
+    Retry: TDbRetry;         // what to repeat for a retry to succeed
+    Name: string;            // 'ER_DUP_ENTRY', 'unique_violation' or ''
+    SqlState: string;
+    Kind: string;            // 'client', 'warning', 'success' or '' for a server error
+    HasSeverity: Boolean;
+    Severity: Cardinal;
+  end;
+
+  { The facts of a statement; the Unknown values only for an unknown statement. }
+  TDbStatementRows = (srUnknown, srNo, srYes, srDepends);
+  TDbStatementWrites = (swUnknown, swNo, swData, swSchema, swDepends);
+  TDbStatementTransaction = (stUnknown, stTransactional, stNonTransactional, stImplicitCommit, stNotAllowed,
+    stControl, stDepends);
+
+  { A statement of a unit: what it is and what to know before sending it. }
+  TDbStatementInfo = record
+    StatementClass: string;  // 'dml.select', 'ddl.create-table', ...; '' for an unknown statement
+    StartByte, EndByte: NativeUInt;
+    StartIndex, EndIndex: NativeUInt;
+    Rows: TDbStatementRows;
+    Writes: TDbStatementWrites;
+    Transaction: TDbStatementTransaction;
+    ChangesSchema: Boolean;      // USE
+    ChangesSettings: Boolean;    // SET
+    ChangesTransaction: Boolean; // BEGIN, COMMIT, SET autocommit
+  end;
+  TDbStatementInfoArray = array of TDbStatementInfo;
+
   { A query with the placeholders in the driver's style; ParamNames in the order the driver takes the values. }
   TDbBoundQuery = record
     Sql: string;

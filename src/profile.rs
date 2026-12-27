@@ -172,7 +172,7 @@ impl<'s> Profile<'s> {
             .quote_string(value, self.version, &self.settings)
     }
 
-    fn lexer(&self) -> Result<Lexer<'_>> {
+    pub(crate) fn lexer(&self) -> Result<Lexer<'_>> {
         Ok(Lexer::new(self.lexical()?, self.version, &self.settings))
     }
 

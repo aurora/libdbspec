@@ -15,7 +15,7 @@
 #define DBSPEC_ABI_VERSION_MAJOR 0
 
 // Minor version of the C ABI. Grows when functions are added within one major version.
-#define DBSPEC_ABI_VERSION_MINOR 8
+#define DBSPEC_ABI_VERSION_MINOR 9
 
 // Status code returned by every fallible C function. `0` is success.
 //
@@ -224,8 +224,104 @@ typedef enum DbspecOperationMethod {
   DBSPEC_OPERATION_METHOD_PROTOCOL = 2,
 } DbspecOperationMethod;
 
+// What has to be repeated for a retry to succeed. Since ABI 0.9.
+enum DbspecRetry
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  // Nothing says that a retry helps.
+  DBSPEC_RETRY_NONE = 0,
+  // The statement: only it was rolled back.
+  DBSPEC_RETRY_STATEMENT = 1,
+  // The whole transaction: it was rolled back.
+  DBSPEC_RETRY_TRANSACTION = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum DbspecRetry DbspecRetry;
+#else
+typedef int32_t DbspecRetry;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+// Whether a statement returns a result set. Since ABI 0.9.
+enum DbspecStatementRows
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  // The statement is unknown.
+  DBSPEC_STATEMENT_ROWS_UNKNOWN = 0,
+  DBSPEC_STATEMENT_ROWS_NO = 1,
+  DBSPEC_STATEMENT_ROWS_YES = 2,
+  // On its arguments or the routine it calls.
+  DBSPEC_STATEMENT_ROWS_DEPENDS = 3,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum DbspecStatementRows DbspecStatementRows;
+#else
+typedef int32_t DbspecStatementRows;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+// What a statement writes. Since ABI 0.9.
+enum DbspecStatementWrites
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  // The statement is unknown.
+  DBSPEC_STATEMENT_WRITES_UNKNOWN = 0,
+  DBSPEC_STATEMENT_WRITES_NO = 1,
+  // Rows.
+  DBSPEC_STATEMENT_WRITES_DATA = 2,
+  // Objects, privileges, persisted settings.
+  DBSPEC_STATEMENT_WRITES_SCHEMA = 3,
+  DBSPEC_STATEMENT_WRITES_DEPENDS = 4,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum DbspecStatementWrites DbspecStatementWrites;
+#else
+typedef int32_t DbspecStatementWrites;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+// How a statement behaves in an open transaction. Since ABI 0.9.
+enum DbspecStatementTransaction
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  // The statement is unknown.
+  DBSPEC_STATEMENT_TRANSACTION_UNKNOWN = 0,
+  // It runs, ROLLBACK undoes it.
+  DBSPEC_STATEMENT_TRANSACTION_TRANSACTIONAL = 1,
+  // It runs, ROLLBACK does not undo it, the transaction stays open.
+  DBSPEC_STATEMENT_TRANSACTION_NON_TRANSACTIONAL = 2,
+  // It commits the open transaction (MySQL DDL), even if it fails.
+  DBSPEC_STATEMENT_TRANSACTION_IMPLICIT_COMMIT = 3,
+  // It fails inside a transaction.
+  DBSPEC_STATEMENT_TRANSACTION_NOT_ALLOWED = 4,
+  // It begins, ends or marks a transaction.
+  DBSPEC_STATEMENT_TRANSACTION_CONTROL = 5,
+  DBSPEC_STATEMENT_TRANSACTION_DEPENDS = 6,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum DbspecStatementTransaction DbspecStatementTransaction;
+#else
+typedef int32_t DbspecStatementTransaction;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
 // The SQL in a driver's placeholder style and the parameter names in the order the driver takes the values.
 typedef struct DbspecBoundQuery DbspecBoundQuery;
+
+// What an error is (`dbspec_profile_error_info`). Immutable.
+typedef struct DbspecErrorInfo DbspecErrorInfo;
 
 // The classified tokens of an input (`dbspec_profile_highlight`). Immutable.
 typedef struct DbspecHighlightList DbspecHighlightList;
@@ -247,6 +343,9 @@ typedef struct DbspecRows DbspecRows;
 
 // A loaded bundle. Immutable; one handle may be used from several threads at the same time.
 typedef struct DbspecSpecs DbspecSpecs;
+
+// The statements of a unit (`dbspec_profile_classify`). Immutable.
+typedef struct DbspecStatementInfoList DbspecStatementInfoList;
 
 // Rendered statements, to send in order, each on its own (`dbspec_operation_render`).
 typedef struct DbspecStatementList DbspecStatementList;
@@ -337,6 +436,78 @@ typedef struct DbspecCell {
   int64_t integer;
   bool boolean;
 } DbspecCell;
+
+// An error as the server or the client library reported it. Zero-initialise it and set what there is.
+// Since ABI 0.9.
+typedef struct DbspecServerError {
+  // The error number as decimal text (`"1064"`), or the SQLSTATE where the engine identifies errors by it
+  // (PostgreSQL: `"42601"`). NULL if unknown.
+  const char *code;
+  // The message as the server sent it, nothing a driver adds; NULL if there is none. Bytes that are not valid
+  // UTF-8 are read as replacement characters (servers cut messages inside a character).
+  const char *message;
+  // The protocol's position is set: 1-based, in characters (PostgreSQL's `P` field).
+  bool has_position;
+  uint32_t position;
+  // The protocol's line is set (SQL Server's ERROR token). Leave it out if the error came from a procedure.
+  bool has_line;
+  uint32_t line;
+  // The protocol's severity is set (SQL Server's ERROR token).
+  bool has_severity;
+  uint32_t severity;
+} DbspecServerError;
+
+// Where in a statement an error is (`dbspec_profile_locate_error`). Since ABI 0.9.
+typedef struct DbspecErrorLocation {
+  // False: the location is unknown, or the error has none; the other fields are then 0.
+  bool located;
+  // Bytes `start..end` of the statement; empty after the last token when the statement ended too early.
+  size_t start;
+  size_t end;
+  // The range is the only name in the statement that the message names, not a position the server sent; the error
+  // can come from a routine, trigger or view the statement ran. Show it as a weaker hint.
+  bool hint;
+} DbspecErrorLocation;
+
+// The class of an error and its entry in the version's code list (`dbspec_error_info_get`). The strings are valid
+// until the info is freed. Since ABI 0.9.
+typedef struct DbspecErrorDetails {
+  // `deadlock`, `duplicate-key`, `connection-lost`, `syntax`, ... (database-specs README, "Error catalogue and
+  // classes"; the list can grow); `other` if no rule matches. Never NULL.
+  const char *error_class;
+  DbspecRetry retry;
+  // The symbolic name (`ER_DUP_ENTRY`, `unique_violation`), or NULL.
+  const char *name;
+  // The SQLSTATE the code list gives for the code, or NULL.
+  const char *sqlstate;
+  // `client` (a code of the client library), `warning`, `success`, or NULL for a server error.
+  const char *kind;
+  // The code's default severity is known (SQL Server).
+  bool has_severity;
+  uint32_t severity;
+} DbspecErrorDetails;
+
+// A statement of a unit with its class and facts (`dbspec_profile_classify`). The strings are valid until the list
+// is freed. Since ABI 0.9.
+typedef struct DbspecStatementInfo {
+  // Bytes `start..end` of the input.
+  size_t start;
+  size_t end;
+  // `dml.select`, `ddl.create-table`, `admin.show`, ... (the list grows with database-specs); NULL for an unknown
+  // statement, whose facts are all UNKNOWN.
+  const char *statement_class;
+  // Where the main statement starts (after a WITH clause, parentheses); `start` for an unknown statement.
+  size_t main_start;
+  DbspecStatementRows rows;
+  DbspecStatementWrites writes;
+  DbspecStatementTransaction transaction;
+  // It changes the current schema or database (`USE`).
+  bool changes_schema;
+  // It changes session settings (`SET`).
+  bool changes_settings;
+  // It changes the state of the transaction (`BEGIN`, `COMMIT`, `SET autocommit`).
+  bool changes_transaction;
+} DbspecStatementInfo;
 
 #ifdef __cplusplus
 extern "C" {
@@ -956,6 +1127,116 @@ void dbspec_statement_list_free(struct DbspecStatementList *list);
 DbspecStatus dbspec_operation_render_json(const struct DbspecOperation *operation,
                                           const struct DbspecParam *params,
                                           size_t count,
+                                          char **out);
+
+// Where in `len` bytes of UTF-8 SQL at `sql` the server says `error` is (database-specs README, "Server errors").
+// `sql` is the statement exactly as it was sent: one unit after splitting. An unknown location is no failure:
+// `out->located` is false (also for messages that are not in English). Since ABI 0.9.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `sql` valid for reads of `len` bytes (NULL only if `len` is 0); `error`
+// NULL or an initialised `DbspecServerError` whose strings are NULL or NUL-terminated; `out` NULL or valid for
+// writes.
+DbspecStatus dbspec_profile_locate_error(const struct DbspecProfile *profile,
+                                         const char *sql,
+                                         size_t len,
+                                         const struct DbspecServerError *error,
+                                         struct DbspecErrorLocation *out);
+
+// The location as JSON, like the `location` of `dbspecs show errors --sql --json`: `{"start", "end", "text", "rule",
+// "hint"?}`, `{"rule"}` for an error without a location, `null` for an unknown one. Since ABI 0.9.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// As `dbspec_profile_locate_error`.
+DbspecStatus dbspec_profile_locate_error_json(const struct DbspecProfile *profile,
+                                              const char *sql,
+                                              size_t len,
+                                              const struct DbspecServerError *error,
+                                              char **out);
+
+// What `error` is: its class, whether a retry can succeed, its symbolic name. A code that is not in the lists is no
+// failure: the class is then `other` or what the rules say, without a name. Since ABI 0.9.
+//
+// On success `*out` receives an info to free with `dbspec_error_info_free`; on failure it is set to NULL.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `error` NULL or an initialised `DbspecServerError` whose strings are NULL
+// or NUL-terminated; `out` NULL or valid for writes.
+DbspecStatus dbspec_profile_error_info(const struct DbspecProfile *profile,
+                                       const struct DbspecServerError *error,
+                                       struct DbspecErrorInfo **out);
+
+// The details of an error info, written to `*out`.
+//
+// # Safety
+// `info` must be NULL or a live info; `out` NULL or valid for writes.
+DbspecStatus dbspec_error_info_get(const struct DbspecErrorInfo *info,
+                                   struct DbspecErrorDetails *out);
+
+// Frees an error info. NULL is ignored.
+//
+// # Safety
+// `info` must be NULL or an info from `dbspec_profile_error_info` that has not been freed.
+void dbspec_error_info_free(struct DbspecErrorInfo *info);
+
+// The error info as JSON, like the `error` of `dbspecs show errors --param code= --json` without its code:
+// `{"class", "retry"?, "rule"?, "name"?, "sqlstate"?, "kind"?, "severity"?}`. Since ABI 0.9.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// As `dbspec_profile_error_info`.
+DbspecStatus dbspec_profile_error_info_json(const struct DbspecProfile *profile,
+                                            const struct DbspecServerError *error,
+                                            char **out);
+
+// The statements of one unit as a client sends it (after splitting), each with its class and what a client needs to
+// know before it sends it (database-specs README, "Statement classification"): one, unless the dialect's unit is a
+// batch; none for a unit without words or an engine without rules. Since ABI 0.9.
+//
+// On success `*out` receives a list to free with `dbspec_statement_info_list_free`; on failure it is set to NULL.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `sql` valid for reads of `len` bytes (NULL only if `len` is 0);
+// `out` NULL or valid for writes.
+DbspecStatus dbspec_profile_classify(const struct DbspecProfile *profile,
+                                     const char *sql,
+                                     size_t len,
+                                     struct DbspecStatementInfoList **out);
+
+// The number of statements in a list; 0 for NULL.
+//
+// # Safety
+// `list` must be NULL or a live list.
+size_t dbspec_statement_info_list_len(const struct DbspecStatementInfoList *list);
+
+// Statement number `index` (from 0), copied to `*out`.
+//
+// # Safety
+// `list` must be NULL or a live list; `out` NULL or valid for writes.
+DbspecStatus dbspec_statement_info_list_get(const struct DbspecStatementInfoList *list,
+                                            size_t index,
+                                            struct DbspecStatementInfo *out);
+
+// Frees a statement info list. NULL is ignored.
+//
+// # Safety
+// `list` must be NULL or a list from `dbspec_profile_classify` that has not been freed.
+void dbspec_statement_info_list_free(struct DbspecStatementInfoList *list);
+
+// The statements as JSON, like the `statements` of `dbspecs show statement --json`: `[{"start", "end", "statement":
+// {"class", "rule", "start", "rows", "writes", "transaction", "changes"?} or null}]`, offsets in bytes.
+// Since ABI 0.9.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// As `dbspec_profile_classify`.
+DbspecStatus dbspec_profile_classify_json(const struct DbspecProfile *profile,
+                                          const char *sql,
+                                          size_t len,
                                           char **out);
 
 #ifdef __cplusplus

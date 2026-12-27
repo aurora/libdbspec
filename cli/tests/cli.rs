@@ -161,6 +161,49 @@ fn capability_keywords_query_operation() {
 }
 
 #[test]
+fn errors_and_statements() {
+    let specs = dbspec::Specs::from_path(bundle()).unwrap();
+    for engine in specs.engine_ids() {
+        let server = ["-e", engine, "-v", "8.0"];
+        let error = json(
+            &[
+                &[
+                    "errors",
+                    "--param",
+                    "code=no-such-code",
+                    "--sql",
+                    "SELECT 1",
+                ],
+                &server[..],
+            ]
+            .concat(),
+        );
+        assert_eq!(error["error"]["class"], "other", "{engine}");
+        assert!(error["location"].is_null(), "{engine}");
+        let units = json(&[&["statement", "--sql", "SELECT 1"], &server[..]].concat());
+        assert_eq!(
+            units[0]["statements"][0]["statement"]["class"], "dml.select",
+            "{engine}"
+        );
+        assert!(
+            ok(&[&["statement", "--sql", "SELECT 1"], &server[..]].concat()).contains("rows yes")
+        );
+    }
+    assert_eq!(
+        code(&[
+            "errors",
+            "-e",
+            specs.engine_ids()[0],
+            "-v",
+            "8",
+            "--param",
+            "line=x"
+        ]),
+        2
+    );
+}
+
+#[test]
 fn detect() {
     let specs = dbspec::Specs::from_path(bundle()).unwrap();
     for protocol in specs.protocol_ids() {

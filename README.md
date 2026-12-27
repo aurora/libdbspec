@@ -133,6 +133,36 @@ unit's terminator (`dbspec_profile_highlight` / `dbspec_profile_split_from`), an
 `GO`) come from the bundle: database-specs' README, "Lexing and splitting";
 [ADR-0002](docs/adr/0002-lexer-from-a-machine-readable-lexical-spec.md).
 
+### Server errors and statement facts
+
+Since ABI 0.9; the rules and code lists are the bundle's (database-specs' README, "Server errors", "Statement
+classification").
+
+```c
+DbspecServerError error = {0};              /* what the server sent; also position, line, severity */
+error.code = "1064";                        /* the SQLSTATE for PostgreSQL */
+error.message = mysql_error(conn);
+
+DbspecErrorLocation at;                     /* sql: the statement exactly as sent */
+dbspec_profile_locate_error(session, sql, len, &error, &at);
+if (at.located) mark(at.start, at.end);     /* bytes; at.hint: only a name the message mentions */
+
+DbspecErrorInfo *info = NULL;
+DbspecErrorDetails d;                       /* d.error_class "deadlock", d.name "ER_LOCK_DEADLOCK", d.retry */
+dbspec_profile_error_info(session, &error, &info);
+dbspec_error_info_get(info, &d);            /* the strings live until dbspec_error_info_free(info) */
+
+DbspecStatementInfoList *facts = NULL;      /* one unit: rows, writes, transaction, what it changes */
+dbspec_profile_classify(session, sql, len, &facts);
+/* dbspec_statement_info_list_len / _get / _free */
+```
+
+- An unknown location is an answer, not a failure (`located` is false): for messages in another language, and where the
+  message names nothing that is found exactly once.
+- `error_class` and `statement_class` are database-specs' names and can grow; treat an unknown class as `other`.
+- A statement no rule knows has a NULL class and `UNKNOWN` facts. `DEPENDS` means that the words do not decide it
+  (`CALL`, `EXECUTE`).
+
 ### Queries
 
 A query contract (`introspection.list-columns`, ...) returns the same columns on every engine. The library picks
@@ -238,6 +268,8 @@ scripts/update-detection-fixtures.py ../database-specs   # detection cases from 
 scripts/update-profile-fixtures.py ../database-specs     # capability / keyword answers of dbspecs show
 scripts/update-lexer-fixtures.py ../database-specs       # tokens / statements of dbspecs show tokens / split
 scripts/update-highlight-fixtures.py ../database-specs   # token classes of dbspecs show highlight (context rules)
+scripts/update-error-fixtures.py ../database-specs       # locations and classes of server errors (dbspecs show errors)
+scripts/update-statement-fixtures.py ../database-specs   # statement classes and facts (dbspecs show statement)
 scripts/update-query-fixtures.py ../database-specs       # queries, placeholders, transforms, quoting (reference)
 scripts/update-operation-fixtures.py ../database-specs   # rendered operation statements of dbspecs show operation
 cargo build --release --target x86_64-pc-windows-gnu   # Win64 (needs MinGW-w64)
