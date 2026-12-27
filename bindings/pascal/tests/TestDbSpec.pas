@@ -29,6 +29,8 @@ type
     procedure HighlightsWithContextRules;
     procedure LocatesAndClassesServerErrors;
     procedure ClassifiesStatements;
+    procedure CompletesAtACursor;
+    procedure ListsFunctionsAndTypes;
     procedure TokensCarryVersionGateAndTerminator;
     procedure BatchSeparatorRepeatCount;
     procedure Utf8OffsetsAndText;
@@ -244,6 +246,67 @@ begin
   AssertTrue(S[0].Rows = srUnknown);
   AssertEquals(0, Length(FMariaDb.Classify(' -- nothing')));
   AssertTrue(Pos('"class":"dml.select"', FMariaDb.ClassifyJson('SELECT 1')) > 0);
+end;
+
+procedure TDbSpecTests.CompletesAtACursor;
+var
+  Sql: string;
+  C: TDbCompletion;
+begin
+  // dbspecs show complete -e mariadb -v 11.4.5
+  Sql := 'WITH w (x, y) AS (SELECT 1, 2) SELECT o.na FROM shop.orders AS o, w';
+  C := FMariaDb.Complete(Sql, Pos('o.na', Sql) + 3);
+  AssertTrue(C.Slots = [slColumn]);
+  AssertEquals('na', Copy(Sql, C.StartIndex + 1, C.EndIndex - C.StartIndex));
+  AssertEquals('o', C.Qualifier);
+  AssertEquals(2, Length(C.Relations));
+  AssertEquals(0, C.QualifierRelation);
+  AssertEquals('shop.orders', C.Relations[0].Name);
+  AssertEquals('o', C.Relations[0].Alias);
+  AssertFalse(C.Relations[0].HasColumns);
+  AssertTrue(C.Relations[1].Kind = rkCte);
+  AssertEquals('y', C.Relations[1].Columns[1]);
+  AssertEquals(1, Length(C.Ctes));
+  AssertEquals('', C.Call.FunctionName);
+  C := FMariaDb.Complete('SELECT * FROM ', 14);
+  AssertTrue(C.Slots = [slRelation]);
+  AssertEquals(-1, C.QualifierRelation);
+  C := FMariaDb.Complete('SELECT upper(concat(a, ', 23);
+  AssertEquals('concat', C.Call.FunctionName);
+  AssertEquals(1, C.Call.Argument);
+  AssertEquals('upper', C.OuterCalls[0].FunctionName);
+  C := FMariaDb.Complete('SELECT CAST(a AS ', 17);
+  AssertTrue(C.Slots = [slType]);
+  AssertEquals(-1, C.Call.Argument);
+  AssertTrue(FMariaDb.Complete('SELECT ''abc', 9).Slots = []);
+  AssertTrue(Pos('"slots":["relation"]', FMariaDb.CompleteJson('SELECT * FROM ', 14)) > 0);
+end;
+
+procedure TDbSpecTests.ListsFunctionsAndTypes;
+var
+  F: TDbFunctionInfoArray;
+  T: TDbTypeInfoArray;
+  I, Found: Integer;
+begin
+  F := FMariaDb.Functions;
+  Found := 0;
+  for I := 0 to High(F) do
+    if F[I].Name = 'GROUP_CONCAT' then
+    begin
+      Inc(Found);
+      AssertTrue(fkAggregate in F[I].Kinds);
+      AssertTrue(F[I].Description <> '');
+    end;
+  AssertEquals(1, Found);
+  AssertTrue(Pos('"signatures"', FMariaDb.FunctionsJson('concat')) > 0);
+  AssertEquals('[]', FMariaDb.FunctionsJson('no_such_function'));
+  T := FMariaDb.Types;
+  Found := 0;
+  for I := 0 to High(T) do
+    if (T[I].Name = 'VARCHAR') and T[I].Column then
+      Inc(Found);
+  AssertEquals(1, Found);
+  AssertTrue(Pos('"VARCHAR"', FMariaDb.TypesJson) > 0);
 end;
 
 procedure TDbSpecTests.TokensCarryVersionGateAndTerminator;

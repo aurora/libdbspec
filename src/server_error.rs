@@ -8,8 +8,8 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::catalog::resolve_listed;
 use crate::error::{Error, Result};
-use crate::highlight::resolve_listed;
 use crate::lexer::{Lexer, Token, TokenKind};
 use crate::profile::Profile;
 use crate::version::{Range, Version, parse_version};

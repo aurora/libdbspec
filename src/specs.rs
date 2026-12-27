@@ -7,11 +7,10 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::catalog::{FunctionList, FunctionListDoc, TypeList, TypeListDoc};
+use crate::completion::CompletionRules;
 use crate::error::{Error, Result};
-use crate::highlight::{
-    ContextDoc, FunctionList, FunctionListDoc, HighlightRules, SyntaxDoc, TypeList, TypeListDoc,
-    grammar_keywords,
-};
+use crate::highlight::{ContextDoc, HighlightRules, SyntaxDoc, grammar_keywords};
 use crate::lexical::{Lexical, LexicalDoc};
 use crate::operation::{Operation, OperationDoc};
 use crate::profile::Support;
@@ -41,6 +40,8 @@ pub struct Specs {
     pub(crate) operations: BTreeMap<String, Operation>,
     /// Highlighting context rules by dialect (lexical id).
     pub(crate) contexts: BTreeMap<String, HighlightRules>,
+    /// Completion rules by dialect.
+    pub(crate) completions: BTreeMap<String, CompletionRules>,
     pub(crate) type_lists: BTreeMap<String, TypeList>,
     pub(crate) function_lists: BTreeMap<String, FunctionList>,
     /// Keywords of each engine's grammars (`syntax`), for the context rules.
@@ -327,11 +328,23 @@ impl Specs {
             .into_iter()
             .map(|(id, o)| Ok((id.clone(), Operation::from_doc(&id, o)?)))
             .collect::<Result<_>>()?;
-        let contexts = doc
-            .context
-            .into_iter()
-            .map(|(id, c)| Ok((id.clone(), HighlightRules::from_doc(&id, c)?)))
-            .collect::<Result<_>>()?;
+        let mut contexts = BTreeMap::new();
+        let mut completions = BTreeMap::new();
+        for (id, mut c) in doc.context {
+            let rules = HighlightRules::from_doc(&id, &c)?;
+            if let Some(completion) = c.completion.take() {
+                completions.insert(
+                    id.clone(),
+                    CompletionRules::from_doc(
+                        &id,
+                        completion,
+                        rules.qualifier.as_deref(),
+                        &rules.name_skip,
+                    )?,
+                );
+            }
+            contexts.insert(id, rules);
+        }
         let type_lists = doc
             .types
             .into_iter()
@@ -363,6 +376,7 @@ impl Specs {
             error_codes,
             statements,
             contexts,
+            completions,
             type_lists,
             function_lists,
             grammar_keywords: grammar_keywords(doc.syntax),

@@ -153,6 +153,22 @@ int main(int argc, char **argv) {
     printf("statement: %s\n", statement.statement_class);
     dbspec_statement_info_list_free(facts);
 
+    /* Completion: the columns of the relation that o names. */
+    static const char typing[] = "SELECT o. FROM shop.orders AS o";
+    DbspecCompletion *completion = NULL;
+    DbspecCompletionInfo fits;
+    DbspecRelation orders;
+    CHECK(dbspec_profile_complete(profile, typing, strlen(typing), 9, &completion) == DBSPEC_STATUS_OK);
+    CHECK(dbspec_completion_get(completion, &fits) == DBSPEC_STATUS_OK);
+    CHECK(fits.slots == DBSPEC_SLOT_COLUMN && fits.has_qualifier_relation && fits.relation_count == 1);
+    CHECK(dbspec_completion_relation(completion, fits.qualifier_relation, &orders) == DBSPEC_STATUS_OK);
+    printf("complete: columns of %s\n", orders.name);
+    dbspec_completion_free(completion);
+    DbspecFunctionList *functions = NULL;
+    CHECK(dbspec_profile_functions(profile, &functions) == DBSPEC_STATUS_OK);
+    CHECK(dbspec_function_list_len(functions) > 100);
+    dbspec_function_list_free(functions);
+
     /* Tokens for highlighting; with sql_mode ANSI_QUOTES "x" is an identifier. */
     DbspecProfile *ansi = NULL;
     CHECK(dbspec_profile_with_setting(profile, "sql_mode", "STRICT_TRANS_TABLES,ANSI_QUOTES", &ansi) == DBSPEC_STATUS_OK);

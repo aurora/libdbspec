@@ -75,6 +75,17 @@ type
     { The statements of one unit (after Split) with class and facts: one, unless the unit is a batch. }
     function Classify(const Sql: string): TDbStatementInfoArray;
     function ClassifyJson(const Sql: string): string;
+    { What fits at Index (0-based, in the string's unit) of Sql, a script or a statement, complete or not. The caller
+      offers its own tables and columns for the slots and ranks the choices (ADR-0004). }
+    function Complete(const Sql: string; Index: NativeUInt): TDbCompletion;
+    function CompleteJson(const Sql: string; Index: NativeUInt): string;
+    { The functions and constructs to offer, sorted by name; read them once per profile. }
+    function Functions: TDbFunctionInfoArray;
+    { The functions called Name with their signatures; '' for all. }
+    function FunctionsJson(const Name: string = ''): string;
+    { Every spelling of the data types. }
+    function Types: TDbTypeInfoArray;
+    function TypesJson: string;
     { Quoted for the dialect and the session settings; raises (DBSPEC_STATUS_INVALID_VALUE) rather than change a
       value the dialect cannot write. }
     function QuoteIdentifier(const Name: string): string;
@@ -728,6 +739,192 @@ var
 begin
   U := ToUtf8(Sql);
   Check(dbspec_profile_classify_json(FHandle, SqlPtr(U), Length(U), @P));
+  Result := TakeString(P);
+end;
+
+function TDbProfile.Complete(const Sql: string; Index: NativeUInt): TDbCompletion;
+type
+  TTextGetter = function(completion: PDbspecCompletion; index: dbspec_size_t; k: dbspec_size_t;
+    out_: PPAnsiChar): DbspecStatus; cdecl;
+var
+  U: UTF8String;
+  C: PDbspecCompletion;
+
+  function Texts(Getter: TTextGetter; At, Count: dbspec_size_t): TDbStringArray;
+  var
+    K: Integer;
+    P: PAnsiChar;
+  begin
+    Result := nil;
+    SetLength(Result, Count);
+    for K := 0 to High(Result) do
+    begin
+      Check(Getter(C, At, K, @P));
+      Result[K] := FromUtf8(P);
+    end;
+  end;
+
+  function ToRelation(const R: DbspecRelation): TDbRelation;
+  begin
+    Result.Name := FromUtf8(R.name);
+    Result.Alias := FromUtf8(R.alias);
+    Result.Kind := TDbRelationKind(ToRange(R.kind, Ord(High(TDbRelationKind)), 'relation kind'));
+    Result.HasColumns := R.has_columns;
+    Result.Columns := nil;
+  end;
+
+  function ToCall(Name: PAnsiChar; HasArgument: Boolean; Argument: dbspec_size_t): TDbCall;
+  begin
+    Result.FunctionName := FromUtf8(Name);
+    Result.Argument := -1;
+    if HasArgument then
+      Result.Argument := Argument;
+  end;
+
+var
+  Info: DbspecCompletionInfo;
+  R: DbspecRelation;
+  P: DbspecParameter;
+  O: DbspecCall;
+  X: TDbIndexer;
+  S: TDbSlot;
+  I: Integer;
+begin
+  U := ToUtf8(Sql);
+  Check(dbspec_profile_complete(FHandle, SqlPtr(U), Length(U), Length(ToUtf8(Copy(Sql, 1, Index))), @C));
+  try
+    Check(dbspec_completion_get(C, @Info));
+    Result.Slots := [];
+    for S := Low(TDbSlot) to High(TDbSlot) do
+      if Info.slots and (UInt32(1) shl Ord(S)) <> 0 then
+        Include(Result.Slots, S);
+    InitIndexer(X, U);
+    Result.StartByte := Info.replace_start;
+    Result.EndByte := Info.replace_end;
+    Result.StartIndex := IndexOf(X, Info.replace_start);
+    Result.EndIndex := IndexOf(X, Info.replace_end);
+    Result.Qualifier := FromUtf8(Info.qualifier);
+    Result.QualifierRelation := -1;
+    if Info.has_qualifier_relation then
+      Result.QualifierRelation := Info.qualifier_relation;
+    Result.Call := ToCall(Info.function_, Info.has_argument, Info.argument);
+    Result.Relations := nil;
+    SetLength(Result.Relations, Info.relation_count);
+    for I := 0 to High(Result.Relations) do
+    begin
+      Check(dbspec_completion_relation(C, I, @R));
+      Result.Relations[I] := ToRelation(R);
+      Result.Relations[I].Columns := Texts(dbspec_completion_relation_column, I, R.column_count);
+    end;
+    Result.Ctes := nil;
+    SetLength(Result.Ctes, Info.cte_count);
+    for I := 0 to High(Result.Ctes) do
+    begin
+      Check(dbspec_completion_cte(C, I, @R));
+      Result.Ctes[I] := ToRelation(R);
+      Result.Ctes[I].Columns := Texts(dbspec_completion_cte_column, I, R.column_count);
+    end;
+    Result.Parameters := nil;
+    SetLength(Result.Parameters, Info.parameter_count);
+    for I := 0 to High(Result.Parameters) do
+    begin
+      Check(dbspec_completion_parameter(C, I, @P));
+      Result.Parameters[I].Name := FromUtf8(P.name);
+      Result.Parameters[I].Slot := TDbParameterSlot(ToRange(P.slot, Ord(High(TDbParameterSlot)), 'parameter slot'));
+      Result.Parameters[I].Values := Texts(dbspec_completion_parameter_value, I, P.value_count);
+    end;
+    Result.OuterCalls := nil;
+    SetLength(Result.OuterCalls, Info.outer_call_count);
+    for I := 0 to High(Result.OuterCalls) do
+    begin
+      Check(dbspec_completion_outer_call(C, I, @O));
+      Result.OuterCalls[I] := ToCall(O.function_, O.has_argument, O.argument);
+    end;
+  finally
+    dbspec_completion_free(C);
+  end;
+end;
+
+function TDbProfile.CompleteJson(const Sql: string; Index: NativeUInt): string;
+var
+  U: UTF8String;
+  P: PAnsiChar;
+begin
+  U := ToUtf8(Sql);
+  Check(dbspec_profile_complete_json(FHandle, SqlPtr(U), Length(U), Length(ToUtf8(Copy(Sql, 1, Index))), @P));
+  Result := TakeString(P);
+end;
+
+function TDbProfile.Functions: TDbFunctionInfoArray;
+var
+  List: PDbspecFunctionList;
+  F: DbspecFunction;
+  K: TDbFunctionKind;
+  I: Integer;
+begin
+  Result := nil;
+  Check(dbspec_profile_functions(FHandle, @List));
+  try
+    SetLength(Result, dbspec_function_list_len(List));
+    for I := 0 to High(Result) do
+    begin
+      Check(dbspec_function_list_get(List, I, @F));
+      Result[I].Name := FromUtf8(F.name);
+      Result[I].Kinds := [];
+      for K := Low(TDbFunctionKind) to High(TDbFunctionKind) do
+        if F.kinds and (UInt32(1) shl Ord(K)) <> 0 then
+          Include(Result[I].Kinds, K);
+      Result[I].Construct := F.construct;
+      Result[I].Parens := TDbFunctionParens(ToRange(F.parens, Ord(High(TDbFunctionParens)), 'parens'));
+      Result[I].Description := FromUtf8(F.description);
+      Result[I].Docs := FromUtf8(F.docs);
+    end;
+  finally
+    dbspec_function_list_free(List);
+  end;
+end;
+
+function TDbProfile.FunctionsJson(const Name: string): string;
+var
+  U: UTF8String;
+  P: PAnsiChar;
+begin
+  U := ToUtf8(Name);
+  Check(dbspec_profile_functions_json(FHandle, TerminatorPtr(U), @P));  // nil for ''
+  Result := TakeString(P);
+end;
+
+function TDbProfile.Types: TDbTypeInfoArray;
+var
+  List: PDbspecTypeList;
+  T: DbspecType;
+  I: Integer;
+begin
+  Result := nil;
+  Check(dbspec_profile_types(FHandle, @List));
+  try
+    SetLength(Result, dbspec_type_list_len(List));
+    for I := 0 to High(Result) do
+    begin
+      Check(dbspec_type_list_get(List, I, @T));
+      Result[I].Name := FromUtf8(T.name);
+      Result[I].TypeName := FromUtf8(T.type_name);
+      Result[I].Category := FromUtf8(T.category);
+      Result[I].Column := T.column;
+      Result[I].Cast := T.cast;
+      Result[I].Description := FromUtf8(T.description);
+      Result[I].Docs := FromUtf8(T.docs);
+    end;
+  finally
+    dbspec_type_list_free(List);
+  end;
+end;
+
+function TDbProfile.TypesJson: string;
+var
+  P: PAnsiChar;
+begin
+  Check(dbspec_profile_types_json(FHandle, @P));
   Result := TakeString(P);
 end;
 

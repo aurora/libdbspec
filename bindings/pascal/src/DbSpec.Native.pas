@@ -19,7 +19,7 @@ uses
 const
   { The ABI version this unit was written against (DBSPEC_ABI_VERSION_MAJOR / _MINOR in the header). }
   DBSPEC_ABI_VERSION_MAJOR = 0;
-  DBSPEC_ABI_VERSION_MINOR = 9;
+  DBSPEC_ABI_VERSION_MINOR = 10;
 
   { Default file name of the library. Override with DbSpecLibraryName or the DBSPEC_LIBRARY environment
     variable. }
@@ -131,6 +131,44 @@ const
   DBSPEC_STATEMENT_TRANSACTION_CONTROL = 5;
   DBSPEC_STATEMENT_TRANSACTION_DEPENDS = 6;
 
+  { DbspecCompletionInfo.slots }
+  DBSPEC_SLOT_COLUMN = 1;
+  DBSPEC_SLOT_FUNCTION = 2;
+  DBSPEC_SLOT_KEYWORD = 4;
+  DBSPEC_SLOT_TYPE = 8;
+  DBSPEC_SLOT_RELATION = 16;
+  DBSPEC_SLOT_TABLE = 32;
+  DBSPEC_SLOT_SCHEMA = 64;
+  DBSPEC_SLOT_NEW_NAME = 128;
+  DBSPEC_SLOT_NEW_ALIAS = 256;
+  DBSPEC_SLOT_UNKNOWN = 512;
+
+  { DbspecFunction.kinds }
+  DBSPEC_FUNCTION_KIND_SCALAR = 1;
+  DBSPEC_FUNCTION_KIND_AGGREGATE = 2;
+  DBSPEC_FUNCTION_KIND_WINDOW = 4;
+  DBSPEC_FUNCTION_KIND_TABLE = 8;
+  DBSPEC_FUNCTION_KIND_PROCEDURE = 16;
+
+  { DbspecRelationKind }
+  DBSPEC_RELATION_KIND_TABLE = 0;
+  DBSPEC_RELATION_KIND_CTE = 1;
+  DBSPEC_RELATION_KIND_DERIVED = 2;
+  DBSPEC_RELATION_KIND_FUNCTION = 3;
+
+  { DbspecParameterSlot }
+  DBSPEC_PARAMETER_SLOT_EXPRESSION = 0;
+  DBSPEC_PARAMETER_SLOT_TYPE = 1;
+  DBSPEC_PARAMETER_SLOT_KEYWORD = 2;
+  DBSPEC_PARAMETER_SLOT_NAME = 3;
+  DBSPEC_PARAMETER_SLOT_LIST = 4;
+  DBSPEC_PARAMETER_SLOT_UNKNOWN = 5;
+
+  { DbspecFunctionParens }
+  DBSPEC_FUNCTION_PARENS_REQUIRED = 0;
+  DBSPEC_FUNCTION_PARENS_NONE = 1;
+  DBSPEC_FUNCTION_PARENS_OPTIONAL = 2;
+
   { DbspecPlaceholderKind }
   DBSPEC_PLACEHOLDER_KIND_POSITIONAL = 0;
   DBSPEC_PLACEHOLDER_KIND_NUMBERED = 1;
@@ -162,6 +200,9 @@ type
   DbspecStatementRows = Int32;
   DbspecStatementWrites = Int32;
   DbspecStatementTransaction = Int32;
+  DbspecRelationKind = Int32;
+  DbspecParameterSlot = Int32;
+  DbspecFunctionParens = Int32;
   DbspecPlaceholderKind = Int32;
   DbspecCellKind = Int32;
   DbspecOperationMethod = Int32;
@@ -185,6 +226,9 @@ type
   PDbspecHighlightList = Pointer;
   PDbspecErrorInfo = Pointer;
   PDbspecStatementInfoList = Pointer;
+  PDbspecCompletion = Pointer;
+  PDbspecFunctionList = Pointer;
+  PDbspecTypeList = Pointer;
   PPDbspecSpecs = ^PDbspecSpecs;
   PPDbspecProfile = ^PDbspecProfile;
   PPDbspecQuery = ^PDbspecQuery;
@@ -197,6 +241,9 @@ type
   PPDbspecHighlightList = ^PDbspecHighlightList;
   PPDbspecErrorInfo = ^PDbspecErrorInfo;
   PPDbspecStatementInfoList = ^PDbspecStatementInfoList;
+  PPDbspecCompletion = ^PDbspecCompletion;
+  PPDbspecFunctionList = ^PDbspecFunctionList;
+  PPDbspecTypeList = ^PDbspecTypeList;
 
   PDbspecDetected = ^DbspecDetected;
   DbspecDetected = record
@@ -289,6 +336,68 @@ type
     changes_schema: dbspec_bool;
     changes_settings: dbspec_bool;
     changes_transaction: dbspec_bool;
+  end;
+
+  PDbspecCompletionInfo = ^DbspecCompletionInfo;
+  DbspecCompletionInfo = record
+    slots: UInt32;
+    replace_start: dbspec_size_t;
+    replace_end: dbspec_size_t;
+    qualifier: PAnsiChar;
+    has_qualifier_relation: dbspec_bool;
+    qualifier_relation: dbspec_size_t;
+    relation_count: dbspec_size_t;
+    cte_count: dbspec_size_t;
+    function_: PAnsiChar;    { "function" in C }
+    has_argument: dbspec_bool;
+    argument: dbspec_size_t;
+    parameter_count: dbspec_size_t;
+    outer_call_count: dbspec_size_t;
+  end;
+
+  PDbspecRelation = ^DbspecRelation;
+  DbspecRelation = record
+    name: PAnsiChar;
+    alias: PAnsiChar;
+    kind: DbspecRelationKind;
+    has_columns: dbspec_bool;
+    column_count: dbspec_size_t;
+  end;
+
+  PDbspecParameter = ^DbspecParameter;
+  DbspecParameter = record
+    name: PAnsiChar;
+    slot: DbspecParameterSlot;
+    value_count: dbspec_size_t;
+  end;
+
+  PDbspecCall = ^DbspecCall;
+  DbspecCall = record
+    function_: PAnsiChar;
+    has_argument: dbspec_bool;
+    argument: dbspec_size_t;
+  end;
+
+  PDbspecFunction = ^DbspecFunction;
+  DbspecFunction = record
+    name: PAnsiChar;
+    kinds: UInt32;
+    construct: dbspec_bool;
+    parens: DbspecFunctionParens;
+    description: PAnsiChar;
+    docs: PAnsiChar;
+  end;
+
+  PDbspecType = ^DbspecType;
+  DbspecType = record
+    name: PAnsiChar;
+    type_name: PAnsiChar;
+    category: PAnsiChar;
+    column: dbspec_bool;
+    has_cast: dbspec_bool;
+    cast: dbspec_bool;
+    description: PAnsiChar;
+    docs: PAnsiChar;
   end;
 
   PDbspecParam = ^DbspecParam;
@@ -386,6 +495,41 @@ var
   dbspec_statement_info_list_free: procedure(list: PDbspecStatementInfoList); cdecl;
   dbspec_profile_classify_json: function(profile: PDbspecProfile; sql: PAnsiChar; len: dbspec_size_t;
     out_: PPAnsiChar): DbspecStatus; cdecl;
+  dbspec_profile_complete: function(profile: PDbspecProfile; sql: PAnsiChar; len: dbspec_size_t;
+    offset: dbspec_size_t; out_: PPDbspecCompletion): DbspecStatus; cdecl;
+  dbspec_completion_get: function(completion: PDbspecCompletion;
+    out_: PDbspecCompletionInfo): DbspecStatus; cdecl;
+  dbspec_completion_relation: function(completion: PDbspecCompletion; index: dbspec_size_t;
+    out_: PDbspecRelation): DbspecStatus; cdecl;
+  dbspec_completion_relation_column: function(completion: PDbspecCompletion; index: dbspec_size_t;
+    k: dbspec_size_t; out_: PPAnsiChar): DbspecStatus; cdecl;
+  dbspec_completion_cte: function(completion: PDbspecCompletion; index: dbspec_size_t;
+    out_: PDbspecRelation): DbspecStatus; cdecl;
+  dbspec_completion_cte_column: function(completion: PDbspecCompletion; index: dbspec_size_t;
+    k: dbspec_size_t; out_: PPAnsiChar): DbspecStatus; cdecl;
+  dbspec_completion_parameter: function(completion: PDbspecCompletion; index: dbspec_size_t;
+    out_: PDbspecParameter): DbspecStatus; cdecl;
+  dbspec_completion_parameter_value: function(completion: PDbspecCompletion; index: dbspec_size_t;
+    k: dbspec_size_t; out_: PPAnsiChar): DbspecStatus; cdecl;
+  dbspec_completion_outer_call: function(completion: PDbspecCompletion; index: dbspec_size_t;
+    out_: PDbspecCall): DbspecStatus; cdecl;
+  dbspec_completion_free: procedure(completion: PDbspecCompletion); cdecl;
+  dbspec_profile_complete_json: function(profile: PDbspecProfile; sql: PAnsiChar; len: dbspec_size_t;
+    offset: dbspec_size_t; out_: PPAnsiChar): DbspecStatus; cdecl;
+  dbspec_profile_functions: function(profile: PDbspecProfile;
+    out_: PPDbspecFunctionList): DbspecStatus; cdecl;
+  dbspec_function_list_len: function(list: PDbspecFunctionList): dbspec_size_t; cdecl;
+  dbspec_function_list_get: function(list: PDbspecFunctionList; index: dbspec_size_t;
+    out_: PDbspecFunction): DbspecStatus; cdecl;
+  dbspec_function_list_free: procedure(list: PDbspecFunctionList); cdecl;
+  dbspec_profile_functions_json: function(profile: PDbspecProfile; name: PAnsiChar;
+    out_: PPAnsiChar): DbspecStatus; cdecl;
+  dbspec_profile_types: function(profile: PDbspecProfile; out_: PPDbspecTypeList): DbspecStatus; cdecl;
+  dbspec_type_list_len: function(list: PDbspecTypeList): dbspec_size_t; cdecl;
+  dbspec_type_list_get: function(list: PDbspecTypeList; index: dbspec_size_t;
+    out_: PDbspecType): DbspecStatus; cdecl;
+  dbspec_type_list_free: procedure(list: PDbspecTypeList); cdecl;
+  dbspec_profile_types_json: function(profile: PDbspecProfile; out_: PPAnsiChar): DbspecStatus; cdecl;
 
   dbspec_profile_quote_identifier: function(profile: PDbspecProfile; name: PAnsiChar;
     out_: PPAnsiChar): DbspecStatus; cdecl;
@@ -574,6 +718,27 @@ begin
   Add('dbspec_statement_info_list_get', @@dbspec_statement_info_list_get);
   Add('dbspec_statement_info_list_free', @@dbspec_statement_info_list_free);
   Add('dbspec_profile_classify_json', @@dbspec_profile_classify_json);
+  Add('dbspec_profile_complete', @@dbspec_profile_complete);
+  Add('dbspec_completion_get', @@dbspec_completion_get);
+  Add('dbspec_completion_relation', @@dbspec_completion_relation);
+  Add('dbspec_completion_relation_column', @@dbspec_completion_relation_column);
+  Add('dbspec_completion_cte', @@dbspec_completion_cte);
+  Add('dbspec_completion_cte_column', @@dbspec_completion_cte_column);
+  Add('dbspec_completion_parameter', @@dbspec_completion_parameter);
+  Add('dbspec_completion_parameter_value', @@dbspec_completion_parameter_value);
+  Add('dbspec_completion_outer_call', @@dbspec_completion_outer_call);
+  Add('dbspec_completion_free', @@dbspec_completion_free);
+  Add('dbspec_profile_complete_json', @@dbspec_profile_complete_json);
+  Add('dbspec_profile_functions', @@dbspec_profile_functions);
+  Add('dbspec_function_list_len', @@dbspec_function_list_len);
+  Add('dbspec_function_list_get', @@dbspec_function_list_get);
+  Add('dbspec_function_list_free', @@dbspec_function_list_free);
+  Add('dbspec_profile_functions_json', @@dbspec_profile_functions_json);
+  Add('dbspec_profile_types', @@dbspec_profile_types);
+  Add('dbspec_type_list_len', @@dbspec_type_list_len);
+  Add('dbspec_type_list_get', @@dbspec_type_list_get);
+  Add('dbspec_type_list_free', @@dbspec_type_list_free);
+  Add('dbspec_profile_types_json', @@dbspec_profile_types_json);
   Add('dbspec_profile_quote_identifier', @@dbspec_profile_quote_identifier);
   Add('dbspec_profile_quote_string', @@dbspec_profile_quote_string);
   Add('dbspec_profile_query', @@dbspec_profile_query);

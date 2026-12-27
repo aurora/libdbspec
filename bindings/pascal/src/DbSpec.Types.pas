@@ -164,6 +164,80 @@ type
   end;
   TDbStatementInfoArray = array of TDbStatementInfo;
 
+  { What fits at a cursor. slRelation: a schema, a table or a CTE; slNewName, slNewAlias: nothing to offer. }
+  TDbSlot = (slColumn, slFunction, slKeyword, slType, slRelation, slTable, slSchema, slNewName, slNewAlias, slUnknown);
+  TDbSlots = set of TDbSlot;
+
+  TDbRelationKind = (rkTable, rkCte, rkDerived, rkFunction);
+
+  { A relation in scope, or a CTE. }
+  TDbRelation = record
+    Name: string;            // as written, without quotes ('shop.orders'); '' for a derived table
+    Alias: string;
+    Kind: TDbRelationKind;
+    HasColumns: Boolean;     // the statement names the columns; else ask the schema
+    Columns: TDbStringArray;
+  end;
+  TDbRelationArray = array of TDbRelation;
+
+  { A call around the cursor. }
+  TDbCall = record
+    FunctionName: string;    // '' if there is none
+    Argument: Integer;       // from 0; -1 behind a keyword that separates arguments (CAST(x AS |)
+  end;
+  TDbCallArray = array of TDbCall;
+
+  TDbParameterSlot = (psExpression, psType, psKeyword, psName, psList, psUnknown);
+
+  { A parameter that may begin or go on at the cursor, of a call with its own syntax (TRIM, EXTRACT). }
+  TDbCallParameter = record
+    Name: string;
+    Slot: TDbParameterSlot;
+    Values: TDbStringArray;  // the words a psKeyword parameter takes
+  end;
+  TDbCallParameterArray = array of TDbCallParameter;
+
+  { The answer of TDbProfile.Complete. }
+  TDbCompletion = record
+    Slots: TDbSlots;         // []: nothing to complete (inside a string, comment, number or variable)
+    StartByte, EndByte: NativeUInt;   // what a choice replaces
+    StartIndex, EndIndex: NativeUInt;
+    Qualifier: string;       // the name before a '.' at the cursor
+    QualifierRelation: Integer;       // its index in Relations; -1: a schema, unknown, or no qualifier
+    Relations: TDbRelationArray;      // in scope
+    Ctes: TDbRelationArray;  // of the statement: candidates for slRelation
+    Call: TDbCall;           // the innermost call around the cursor
+    OuterCalls: TDbCallArray;
+    Parameters: TDbCallParameterArray;
+  end;
+
+  TDbFunctionKind = (fkScalar, fkAggregate, fkWindow, fkTable, fkProcedure);
+  TDbFunctionKinds = set of TDbFunctionKind;
+  TDbFunctionParens = (fpRequired, fpNone, fpOptional);
+
+  { A built-in function, or a construct such as CAST. }
+  TDbFunctionInfo = record
+    Name: string;
+    Kinds: TDbFunctionKinds;
+    Construct: Boolean;
+    Parens: TDbFunctionParens;        // fpNone: CURRENT_DATE
+    Description: string;
+    Docs: string;            // link to the vendor's documentation
+  end;
+  TDbFunctionInfoArray = array of TDbFunctionInfo;
+
+  { A spelling of a data type. }
+  TDbTypeInfo = record
+    Name: string;            // 'INT4'
+    TypeName: string;        // the type it spells: 'INTEGER'
+    Category: string;        // 'integer', 'string', ...
+    Column: Boolean;         // valid as a column type
+    Cast: Boolean;           // valid in CAST; False too where the engine has no CAST
+    Description: string;
+    Docs: string;
+  end;
+  TDbTypeInfoArray = array of TDbTypeInfo;
+
   { A query with the placeholders in the driver's style; ParamNames in the order the driver takes the values. }
   TDbBoundQuery = record
     Sql: string;

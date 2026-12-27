@@ -15,7 +15,52 @@
 #define DBSPEC_ABI_VERSION_MAJOR 0
 
 // Minor version of the C ABI. Grows when functions are added within one major version.
-#define DBSPEC_ABI_VERSION_MINOR 9
+#define DBSPEC_ABI_VERSION_MINOR 10
+
+// Slot of a completion: a column.
+#define DBSPEC_SLOT_COLUMN 1
+
+// Slot of a completion: a function (`dbspec_profile_functions`).
+#define DBSPEC_SLOT_FUNCTION 2
+
+// Slot of a completion: a keyword (the profile's keyword list; inside a call with its own syntax the parameters' values).
+#define DBSPEC_SLOT_KEYWORD 4
+
+// Slot of a completion: a data type (`dbspec_profile_types`).
+#define DBSPEC_SLOT_TYPE 8
+
+// Slot of a completion: a table reference: a schema or a table; also a CTE of the statement.
+#define DBSPEC_SLOT_RELATION 16
+
+// Slot of a completion: a table of the statement or the schema.
+#define DBSPEC_SLOT_TABLE 32
+
+// Slot of a completion: a schema.
+#define DBSPEC_SLOT_SCHEMA 64
+
+// Slot of a completion: the name of something the statement creates: nothing to offer.
+#define DBSPEC_SLOT_NEW_NAME 128
+
+// Slot of a completion: a new alias: nothing to offer.
+#define DBSPEC_SLOT_NEW_ALIAS 256
+
+// Slot of a completion: the rules do not know the position.
+#define DBSPEC_SLOT_UNKNOWN 512
+
+// Kind of a function: scalar.
+#define DBSPEC_FUNCTION_KIND_SCALAR 1
+
+// Kind of a function: aggregate.
+#define DBSPEC_FUNCTION_KIND_AGGREGATE 2
+
+// Kind of a function: window.
+#define DBSPEC_FUNCTION_KIND_WINDOW 4
+
+// Kind of a function: table.
+#define DBSPEC_FUNCTION_KIND_TABLE 8
+
+// Kind of a function: procedure.
+#define DBSPEC_FUNCTION_KIND_PROCEDURE 16
 
 // Status code returned by every fallible C function. `0` is success.
 //
@@ -317,11 +362,81 @@ typedef int32_t DbspecStatementTransaction;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
+// Since ABI 0.10.
+enum DbspecRelationKind
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  DBSPEC_RELATION_KIND_TABLE = 0,
+  DBSPEC_RELATION_KIND_CTE = 1,
+  // A subquery in FROM.
+  DBSPEC_RELATION_KIND_DERIVED = 2,
+  // A table function.
+  DBSPEC_RELATION_KIND_FUNCTION = 3,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum DbspecRelationKind DbspecRelationKind;
+#else
+typedef int32_t DbspecRelationKind;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+// What fits a parameter of a call with its own syntax. Since ABI 0.10.
+enum DbspecParameterSlot
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  DBSPEC_PARAMETER_SLOT_EXPRESSION = 0,
+  DBSPEC_PARAMETER_SLOT_TYPE = 1,
+  // One of the parameter's values.
+  DBSPEC_PARAMETER_SLOT_KEYWORD = 2,
+  // A new name.
+  DBSPEC_PARAMETER_SLOT_NAME = 3,
+  // Expressions with commas between them.
+  DBSPEC_PARAMETER_SLOT_LIST = 4,
+  DBSPEC_PARAMETER_SLOT_UNKNOWN = 5,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum DbspecParameterSlot DbspecParameterSlot;
+#else
+typedef int32_t DbspecParameterSlot;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+// Whether a function is written with parentheses. Since ABI 0.10.
+enum DbspecFunctionParens
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  DBSPEC_FUNCTION_PARENS_REQUIRED = 0,
+  // `CURRENT_DATE`
+  DBSPEC_FUNCTION_PARENS_NONE = 1,
+  DBSPEC_FUNCTION_PARENS_OPTIONAL = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum DbspecFunctionParens DbspecFunctionParens;
+#else
+typedef int32_t DbspecFunctionParens;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
 // The SQL in a driver's placeholder style and the parameter names in the order the driver takes the values.
 typedef struct DbspecBoundQuery DbspecBoundQuery;
 
+// What fits at a cursor (`dbspec_profile_complete`). Immutable.
+typedef struct DbspecCompletion DbspecCompletion;
+
 // What an error is (`dbspec_profile_error_info`). Immutable.
 typedef struct DbspecErrorInfo DbspecErrorInfo;
+
+// The functions of a server (`dbspec_profile_functions`). Immutable.
+typedef struct DbspecFunctionList DbspecFunctionList;
 
 // The classified tokens of an input (`dbspec_profile_highlight`). Immutable.
 typedef struct DbspecHighlightList DbspecHighlightList;
@@ -352,6 +467,9 @@ typedef struct DbspecStatementList DbspecStatementList;
 
 // The tokens of an input (`dbspec_profile_tokens`). Immutable.
 typedef struct DbspecTokenList DbspecTokenList;
+
+// The data types of a server (`dbspec_profile_types`). Immutable.
+typedef struct DbspecTypeList DbspecTypeList;
 
 // The units of a split script (`dbspec_profile_split`). Immutable.
 typedef struct DbspecUnitList DbspecUnitList;
@@ -508,6 +626,99 @@ typedef struct DbspecStatementInfo {
   // It changes the state of the transaction (`BEGIN`, `COMMIT`, `SET autocommit`).
   bool changes_transaction;
 } DbspecStatementInfo;
+
+// What fits at a cursor (`dbspec_completion_get`). The strings are valid until the completion is freed.
+// Since ABI 0.10.
+typedef struct DbspecCompletionInfo {
+  // `DBSPEC_SLOT_*` bits; 0: nothing to complete (inside a string, comment, number or variable).
+  uint32_t slots;
+  // Bytes of the input a choice replaces: the word or quoted name at the cursor, else empty at the cursor.
+  size_t replace_start;
+  size_t replace_end;
+  // The name before a `.` at the cursor, without quotes, or NULL.
+  const char *qualifier;
+  // The qualifier names relation number `qualifier_relation`; else it is a schema or unknown.
+  bool has_qualifier_relation;
+  size_t qualifier_relation;
+  // Relations in scope (`dbspec_completion_relation`).
+  size_t relation_count;
+  // CTEs of the statement (`dbspec_completion_cte`), candidates for a relation.
+  size_t cte_count;
+  // The function of the innermost call around the cursor, or NULL (`dbspec_profile_functions_json` has its
+  // signatures).
+  const char *function;
+  // The argument the cursor is in is known, counted from 0; else a keyword separates the arguments
+  // (`CAST(x AS |`).
+  bool has_argument;
+  size_t argument;
+  // Parameters that may begin or go on at the cursor, for a call with its own syntax
+  // (`dbspec_completion_parameter`).
+  size_t parameter_count;
+  // Calls around the innermost one (`dbspec_completion_outer_call`).
+  size_t outer_call_count;
+} DbspecCompletionInfo;
+
+// A relation in scope, or a CTE. Since ABI 0.10.
+typedef struct DbspecRelation {
+  // As written, without quotes, qualified with dots; NULL for a derived table. A CTE's is in lower case.
+  const char *name;
+  // NULL if there is none.
+  const char *alias;
+  DbspecRelationKind kind;
+  // The statement names the columns (`dbspec_completion_relation_column`, `dbspec_completion_cte_column`); else ask
+  // the schema.
+  bool has_columns;
+  size_t column_count;
+} DbspecRelation;
+
+// Since ABI 0.10.
+typedef struct DbspecParameter {
+  const char *name;
+  DbspecParameterSlot slot;
+  // The words a keyword parameter takes (`dbspec_completion_parameter_value`).
+  size_t value_count;
+} DbspecParameter;
+
+// A call around the innermost one. Since ABI 0.10.
+typedef struct DbspecCall {
+  const char *function;
+  bool has_argument;
+  size_t argument;
+} DbspecCall;
+
+// A built-in function, or a construct such as `CAST` (`dbspec_function_list_get`). The strings are valid until the
+// list is freed. Since ABI 0.10.
+typedef struct DbspecFunction {
+  const char *name;
+  // `DBSPEC_FUNCTION_KIND_*` bits.
+  uint32_t kinds;
+  // Grammar rather than a function (`CAST(x AS type)`).
+  bool construct;
+  DbspecFunctionParens parens;
+  // One sentence, or NULL.
+  const char *description;
+  // Link to the vendor's documentation, or NULL.
+  const char *docs;
+} DbspecFunction;
+
+// A spelling of a data type (`dbspec_type_list_get`). The strings are valid until the list is freed.
+// Since ABI 0.10.
+typedef struct DbspecType {
+  // The spelling: `INT4`, `double precision`.
+  const char *name;
+  // The type it spells: `INTEGER`.
+  const char *type_name;
+  // `integer`, `string`, `temporal`, ... (database-specs README, "Data types").
+  const char *category;
+  // Valid as a column type.
+  bool column;
+  // The engine has CAST; `cast`: the spelling is valid there.
+  bool has_cast;
+  bool cast;
+  // Of the type, or NULL.
+  const char *description;
+  const char *docs;
+} DbspecType;
 
 #ifdef __cplusplus
 extern "C" {
@@ -1238,6 +1449,194 @@ DbspecStatus dbspec_profile_classify_json(const struct DbspecProfile *profile,
                                           const char *sql,
                                           size_t len,
                                           char **out);
+
+// What fits at byte `offset` of `len` bytes of UTF-8 SQL at `sql`, a script or a statement, complete or not
+// (ADR-0004; database-specs README, "Completion"). The library does not know the schema: the caller offers its own
+// tables and columns for the slots and ranks the choices. An offset inside a character is taken as the character's
+// start, one behind the end as the end. Since ABI 0.10.
+//
+// On success `*out` receives a completion to free with `dbspec_completion_free`; on failure it is set to NULL.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `sql` valid for reads of `len` bytes (NULL only if `len` is 0);
+// `out` NULL or valid for writes.
+DbspecStatus dbspec_profile_complete(const struct DbspecProfile *profile,
+                                     const char *sql,
+                                     size_t len,
+                                     size_t offset,
+                                     struct DbspecCompletion **out);
+
+// The answer without its lists, written to `*out`.
+//
+// # Safety
+// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_completion_get(const struct DbspecCompletion *completion,
+                                   struct DbspecCompletionInfo *out);
+
+// Relation number `index` in scope, copied to `*out`.
+//
+// # Safety
+// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_completion_relation(const struct DbspecCompletion *completion,
+                                        size_t index,
+                                        struct DbspecRelation *out);
+
+// The name of column number `k` of relation `index`, valid until the completion is freed.
+//
+// # Safety
+// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_completion_relation_column(const struct DbspecCompletion *completion,
+                                               size_t index,
+                                               size_t k,
+                                               const char **out);
+
+// CTE number `index` of the statement, copied to `*out`.
+//
+// # Safety
+// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_completion_cte(const struct DbspecCompletion *completion,
+                                   size_t index,
+                                   struct DbspecRelation *out);
+
+// The name of column number `k` of CTE `index`, valid until the completion is freed.
+//
+// # Safety
+// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_completion_cte_column(const struct DbspecCompletion *completion,
+                                          size_t index,
+                                          size_t k,
+                                          const char **out);
+
+// Parameter number `index` at the cursor, copied to `*out`.
+//
+// # Safety
+// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_completion_parameter(const struct DbspecCompletion *completion,
+                                         size_t index,
+                                         struct DbspecParameter *out);
+
+// Word number `k` that parameter `index` takes, valid until the completion is freed.
+//
+// # Safety
+// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_completion_parameter_value(const struct DbspecCompletion *completion,
+                                               size_t index,
+                                               size_t k,
+                                               const char **out);
+
+// Call number `index` around the innermost one, from the inside out, copied to `*out`.
+//
+// # Safety
+// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_completion_outer_call(const struct DbspecCompletion *completion,
+                                          size_t index,
+                                          struct DbspecCall *out);
+
+// Frees it. NULL is ignored.
+//
+// # Safety
+// `completion` must be NULL or a handle from `dbspec_profile_complete` that has not been freed.
+void dbspec_completion_free(struct DbspecCompletion *completion);
+
+// The completion as JSON, like `dbspecs show complete --json`: `{"slots": [slot], "qualifier": {"text", "relation"} or
+// null, "relations": [{"name", "kind", "alias"?, "columns"?}], "ctes": [{"name", "columns"?}], "replace": {"start",
+// "end", "text"}, "signature": {"function", "argument", "signatures"?, "params"?, "outer"} or null}`, offsets in
+// bytes. Since ABI 0.10.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// As `dbspec_profile_complete`.
+DbspecStatus dbspec_profile_complete_json(const struct DbspecProfile *profile,
+                                          const char *sql,
+                                          size_t len,
+                                          size_t offset,
+                                          char **out);
+
+// The built-in functions and constructs a client can offer on this server, sorted by name (database-specs README,
+// "Functions"), without the engine's internal ones; an empty list if none is known for the version. Read it once per
+// profile. Since ABI 0.10.
+//
+// On success `*out` receives a list to free; on failure it is set to NULL.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_profile_functions(const struct DbspecProfile *profile,
+                                      struct DbspecFunctionList **out);
+
+// The number of entries in a list; 0 for NULL.
+//
+// # Safety
+// `list` must be NULL or a live list.
+size_t dbspec_function_list_len(const struct DbspecFunctionList *list);
+
+// Function number `index` (from 0), copied to `*out`.
+//
+// # Safety
+// `list` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_function_list_get(const struct DbspecFunctionList *list,
+                                      size_t index,
+                                      struct DbspecFunction *out);
+
+// Frees it. NULL is ignored.
+//
+// # Safety
+// `list` must be NULL or a handle from `dbspec_profile_functions` that has not been freed.
+void dbspec_function_list_free(struct DbspecFunctionList *list);
+
+// The functions called `name` (ignoring case), or every function for NULL, as JSON with their signatures, like the
+// `functions` of `dbspecs show functions --json`: `[{"name", "kinds", "signatures": [{"params", "returns"} or
+// {"arity"} or {"min_arity"}], "forms"?: [{"text", "values"?, "notes"?}], "description"?, "docs"?, "notes"?,
+// "internal"?, "construct"?}]`. Since ABI 0.10.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `name` NULL or a NUL-terminated string; `out` NULL or valid for writes.
+DbspecStatus dbspec_profile_functions_json(const struct DbspecProfile *profile,
+                                           const char *name,
+                                           char **out);
+
+// Every spelling of the data types of this server (database-specs README, "Data types"); an empty list if none is
+// known for the version. Since ABI 0.10.
+//
+// On success `*out` receives a list to free; on failure it is set to NULL.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_profile_types(const struct DbspecProfile *profile,
+                                  struct DbspecTypeList **out);
+
+// The number of entries in a list; 0 for NULL.
+//
+// # Safety
+// `list` must be NULL or a live list.
+size_t dbspec_type_list_len(const struct DbspecTypeList *list);
+
+// Spelling number `index` (from 0), copied to `*out`.
+//
+// # Safety
+// `list` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_type_list_get(const struct DbspecTypeList *list,
+                                  size_t index,
+                                  struct DbspecType *out);
+
+// Frees it. NULL is ignored.
+//
+// # Safety
+// `list` must be NULL or a handle from `dbspec_profile_types` that has not been freed.
+void dbspec_type_list_free(struct DbspecTypeList *list);
+
+// The data types as JSON, like the `types` of `dbspecs show types --json`: `[{"name", "category", "spellings":
+// [{"name", "column", "cast"?, "strict"?, "reported"}], "params"?, "description"?, "docs"?, ...}]`.
+// Since ABI 0.10.
+//
+// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+//
+// # Safety
+// `profile` must be NULL or a live handle; `out` NULL or valid for writes.
+DbspecStatus dbspec_profile_types_json(const struct DbspecProfile *profile,
+                                       char **out);
 
 #ifdef __cplusplus
 }  // extern "C"

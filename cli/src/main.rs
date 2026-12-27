@@ -28,6 +28,10 @@ commands:
   statement                   the class and facts of every statement of --sql / --file (rows, writes, transaction)
   errors                      a server error, given with --param code=, message=, position=, line=, severity=: its
                               class and name; with --sql / --file: where in that statement it is
+  complete                    what fits at the cursor, written as | in --sql / --file (another marker: --param
+                              cursor=TEXT)
+  functions [NAME]            the built-in functions, or one with its signatures (-e, -v)
+  types                       the data types and their spellings (-e, -v)
   highlight                   the class of every token of --sql / --file, context rules applied (-e, -v, --setting)
   query ID                    a query contract and the variant for a server (-e, -v); --param: the SQL with
                               inline parameters and its placeholders; --rows FILE: raw rows transformed
@@ -621,6 +625,172 @@ fn errors(specs: &Specs, args: &Args) -> Run<()> {
     Ok(())
 }
 
+fn complete(specs: &Specs, args: &Args) -> Run<()> {
+    let profile = profile(specs, args)?;
+    let marked = input(args)?;
+    let mut marker = "|";
+    for (name, value) in &args.params {
+        match name.as_str() {
+            "cursor" if !value.is_empty() => marker = value,
+            _ => {
+                return Err(Fail::Input(format!(
+                    "unknown parameter {name:?}; complete has cursor"
+                )));
+            }
+        }
+    }
+    let Some(offset) = marked.find(marker) else {
+        return Err(Fail::Input(format!(
+            "write the cursor as {marker} in the input"
+        )));
+    };
+    let sql = marked.replacen(marker, "", 1);
+    if args.json {
+        print_json(&parse_json(&profile.complete_json(&sql, offset)?));
+        return Ok(());
+    }
+    let c = profile.complete(&sql, offset)?;
+    let slots: Vec<&str> = c.slots.iter().map(|s| s.as_str()).collect();
+    println!(
+        "fits: {}",
+        if slots.is_empty() {
+            "nothing to complete".to_owned()
+        } else {
+            slots.join(", ")
+        }
+    );
+    let columns = |columns: &Option<Vec<String>>| {
+        columns
+            .as_ref()
+            .map_or(String::new(), |c| format!(" ({})", c.join(", ")))
+    };
+    let relation = |r: &dbspec::Relation| {
+        let alias = r
+            .alias
+            .as_ref()
+            .map_or(String::new(), |a| format!(" AS {a}"));
+        let name = r.name.as_deref().unwrap_or("(subquery)");
+        format!("{name}{alias} [{}]{}", r.kind.as_str(), columns(&r.columns))
+    };
+    if let Some(q) = &c.qualifier {
+        let named = q.relation.map(|k| relation(&c.relations[k]));
+        println!(
+            "after: {}. = {}",
+            q.text,
+            named.as_deref().unwrap_or("a schema or unknown")
+        );
+    }
+    for r in &c.relations {
+        println!("in scope: {}", relation(r));
+    }
+    for cte in &c.ctes {
+        println!("CTE: {}{}", cte.name, columns(&cte.columns));
+    }
+    let (start, end) = c.replace;
+    println!("replaces: {start}-{end} {:?}", &sql[start..end]);
+    if let Some(s) = &c.signature {
+        let argument = s
+            .call
+            .argument
+            .map_or("?".to_owned(), |a| (a + 1).to_string());
+        println!("in call: {}, argument {argument}", s.call.function);
+        for p in &s.params {
+            let values = if p.values.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", p.values.join(", "))
+            };
+            println!("  parameter {} ({}){values}", p.name, p.slot.as_str());
+        }
+    }
+    Ok(())
+}
+
+fn functions(specs: &Specs, args: &Args) -> Run<()> {
+    let profile = profile(specs, args)?;
+    if args.json {
+        print_json(&parse_json(&profile.functions_json(args.id.as_deref())));
+        return Ok(());
+    }
+    let functions = args
+        .id
+        .as_deref()
+        .map_or_else(|| profile.functions(), |n| profile.functions_named(n));
+    if functions.is_empty() {
+        println!("none known");
+    }
+    for f in functions
+        .iter()
+        .filter(|f| args.id.is_some() || !f.internal)
+    {
+        println!(
+            "{} [{}]  {}",
+            f.name,
+            f.kinds.join(", "),
+            f.description.unwrap_or("")
+        );
+        if args.id.is_none() {
+            continue;
+        }
+        for form in f.form_texts() {
+            println!("  {form}");
+        }
+        for s in &f.signatures {
+            let arguments = match (&s.params, s.arity, s.min_arity) {
+                (Some(params), _, _) => params
+                    .iter()
+                    .map(|p| {
+                        let name = p.name.as_ref().map_or(String::new(), |n| format!("{n} "));
+                        let optional = if p.optional { " (optional)" } else { "" };
+                        let variadic = if p.variadic { "..." } else { "" };
+                        format!("{name}{}{variadic}{optional}", p.ty)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                (None, Some(n), _) => format!("{n} arguments"),
+                (None, None, Some(n)) => format!("{n} or more arguments"),
+                _ => "?".to_owned(),
+            };
+            let returns = s
+                .returns
+                .as_ref()
+                .map_or(String::new(), |r| format!(" -> {r}"));
+            println!("  ({arguments}){returns}");
+        }
+        if let Some(docs) = f.docs {
+            println!("  {docs}");
+        }
+    }
+    Ok(())
+}
+
+fn types(specs: &Specs, args: &Args) -> Run<()> {
+    let profile = profile(specs, args)?;
+    if args.json {
+        print_json(&parse_json(&profile.types_json()));
+        return Ok(());
+    }
+    for t in profile.types() {
+        println!(
+            "{} [{}]  {}",
+            t.name,
+            t.category,
+            t.description.unwrap_or("")
+        );
+        for s in &t.spellings {
+            let mut uses = Vec::new();
+            if s.column {
+                uses.push("column");
+            }
+            if s.cast == Some(true) {
+                uses.push("CAST");
+            }
+            println!("  {}  ({})", s.name, uses.join(", "));
+        }
+    }
+    Ok(())
+}
+
 fn highlight(specs: &Specs, args: &Args) -> Run<()> {
     let profile = profile(specs, args)?;
     let sql = input(args)?;
@@ -903,6 +1073,9 @@ fn run(args: &Args) -> Run<()> {
         "split" => split(&specs, args),
         "highlight" => highlight(&specs, args),
         "statement" => statement(&specs, args),
+        "complete" => complete(&specs, args),
+        "functions" => functions(&specs, args),
+        "types" => types(&specs, args),
         "errors" => errors(&specs, args),
         "query" => query(&specs, args),
         "operation" => operation(&specs, args),

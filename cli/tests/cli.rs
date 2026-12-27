@@ -204,6 +204,32 @@ fn errors_and_statements() {
 }
 
 #[test]
+fn completion_and_catalogues() {
+    let specs = dbspec::Specs::from_path(bundle()).unwrap();
+    for engine in specs.engine_ids() {
+        let server = ["-e", engine, "-v", "8.0"];
+        let answer = json(&[&["complete", "--sql", "SELECT * FROM |"], &server[..]].concat());
+        assert_eq!(answer["slots"][0], "relation", "{engine}");
+        assert!(
+            ok(&[&["complete", "--sql", "SELECT x.| FROM t x"], &server[..]].concat())
+                .contains("fits: column")
+        );
+        for list in ["functions", "types"] {
+            assert!(
+                json(&[&[list], &server[..]].concat()).is_array(),
+                "{engine}"
+            );
+            ok(&[&[list], &server[..]].concat());
+        }
+    }
+    let engine = specs.engine_ids()[0];
+    assert_eq!(
+        code(&["complete", "-e", engine, "-v", "8", "--sql", "SELECT 1"]),
+        2
+    );
+}
+
+#[test]
 fn detect() {
     let specs = dbspec::Specs::from_path(bundle()).unwrap();
     for protocol in specs.protocol_ids() {

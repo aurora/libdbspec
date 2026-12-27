@@ -13,9 +13,12 @@ use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
 
+use crate::catalog::{Catalog, FunctionInfo, FunctionParens};
+use crate::completion::{Call, Completion, RelationKind, Slot};
 use crate::detect::DetectionQuery;
 use crate::error::{DbspecStatus, Error, Result};
-use crate::highlight::{Catalog, ClassifiedToken, TokenClass};
+use crate::forms::ParamSlot;
+use crate::highlight::{ClassifiedToken, TokenClass};
 use crate::lexer::{Token, TokenKind, Unit, UnitKind, unit_at};
 use crate::operation::{Method, OperationImpl};
 use crate::profile::{KeywordStatus, Profile, Support};
@@ -28,7 +31,7 @@ use crate::version::Version;
 /// Major version of the C ABI. Changes only when the ABI breaks; `0` while the ABI is not stable yet.
 pub const DBSPEC_ABI_VERSION_MAJOR: u32 = 0;
 /// Minor version of the C ABI. Grows when functions are added within one major version.
-pub const DBSPEC_ABI_VERSION_MINOR: u32 = 9;
+pub const DBSPEC_ABI_VERSION_MINOR: u32 = 10;
 
 /// A loaded bundle. Immutable; one handle may be used from several threads at the same time.
 pub struct DbspecSpecs {
@@ -2886,6 +2889,859 @@ pub unsafe extern "C" fn dbspec_profile_classify_json(
     })
 }
 
+// --- completion and catalogues (ABI 0.10) ---
+
+/// Slot of a completion: a column.
+pub const DBSPEC_SLOT_COLUMN: u32 = 1;
+/// Slot of a completion: a function (`dbspec_profile_functions`).
+pub const DBSPEC_SLOT_FUNCTION: u32 = 2;
+/// Slot of a completion: a keyword (the profile's keyword list; inside a call with its own syntax the parameters' values).
+pub const DBSPEC_SLOT_KEYWORD: u32 = 4;
+/// Slot of a completion: a data type (`dbspec_profile_types`).
+pub const DBSPEC_SLOT_TYPE: u32 = 8;
+/// Slot of a completion: a table reference: a schema or a table; also a CTE of the statement.
+pub const DBSPEC_SLOT_RELATION: u32 = 16;
+/// Slot of a completion: a table of the statement or the schema.
+pub const DBSPEC_SLOT_TABLE: u32 = 32;
+/// Slot of a completion: a schema.
+pub const DBSPEC_SLOT_SCHEMA: u32 = 64;
+/// Slot of a completion: the name of something the statement creates: nothing to offer.
+pub const DBSPEC_SLOT_NEW_NAME: u32 = 128;
+/// Slot of a completion: a new alias: nothing to offer.
+pub const DBSPEC_SLOT_NEW_ALIAS: u32 = 256;
+/// Slot of a completion: the rules do not know the position.
+pub const DBSPEC_SLOT_UNKNOWN: u32 = 512;
+/// Kind of a function: scalar.
+pub const DBSPEC_FUNCTION_KIND_SCALAR: u32 = 1;
+/// Kind of a function: aggregate.
+pub const DBSPEC_FUNCTION_KIND_AGGREGATE: u32 = 2;
+/// Kind of a function: window.
+pub const DBSPEC_FUNCTION_KIND_WINDOW: u32 = 4;
+/// Kind of a function: table.
+pub const DBSPEC_FUNCTION_KIND_TABLE: u32 = 8;
+/// Kind of a function: procedure.
+pub const DBSPEC_FUNCTION_KIND_PROCEDURE: u32 = 16;
+
+/// Strings that a handle owns and its entries point to.
+#[derive(Default)]
+struct Texts(Vec<CString>);
+
+impl Texts {
+    fn add(&mut self, text: &str) -> Result<*const c_char> {
+        let text = c_string(text)?;
+        let ptr = text.as_ptr();
+        self.0.push(text);
+        Ok(ptr)
+    }
+
+    fn option(&mut self, text: Option<&str>) -> Result<*const c_char> {
+        text.map_or(Ok(std::ptr::null()), |t| self.add(t))
+    }
+
+    fn all<S: AsRef<str>>(&mut self, texts: &[S]) -> Result<Vec<*const c_char>> {
+        texts.iter().map(|t| self.add(t.as_ref())).collect()
+    }
+}
+
+fn at<'a, T>(items: &'a [T], index: usize, what: &str) -> Result<&'a T> {
+    items.get(index).ok_or_else(|| {
+        Error::InvalidArgument(format!("index {index} >= {what} count {}", items.len()))
+    })
+}
+
+/// What fits at a cursor (`dbspec_completion_get`). The strings are valid until the completion is freed.
+/// Since ABI 0.10.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DbspecCompletionInfo {
+    /// `DBSPEC_SLOT_*` bits; 0: nothing to complete (inside a string, comment, number or variable).
+    pub slots: u32,
+    /// Bytes of the input a choice replaces: the word or quoted name at the cursor, else empty at the cursor.
+    pub replace_start: usize,
+    pub replace_end: usize,
+    /// The name before a `.` at the cursor, without quotes, or NULL.
+    pub qualifier: *const c_char,
+    /// The qualifier names relation number `qualifier_relation`; else it is a schema or unknown.
+    pub has_qualifier_relation: bool,
+    pub qualifier_relation: usize,
+    /// Relations in scope (`dbspec_completion_relation`).
+    pub relation_count: usize,
+    /// CTEs of the statement (`dbspec_completion_cte`), candidates for a relation.
+    pub cte_count: usize,
+    /// The function of the innermost call around the cursor, or NULL (`dbspec_profile_functions_json` has its
+    /// signatures).
+    pub function: *const c_char,
+    /// The argument the cursor is in is known, counted from 0; else a keyword separates the arguments
+    /// (`CAST(x AS |`).
+    pub has_argument: bool,
+    pub argument: usize,
+    /// Parameters that may begin or go on at the cursor, for a call with its own syntax
+    /// (`dbspec_completion_parameter`).
+    pub parameter_count: usize,
+    /// Calls around the innermost one (`dbspec_completion_outer_call`).
+    pub outer_call_count: usize,
+}
+
+/// Since ABI 0.10.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbspecRelationKind {
+    Table = 0,
+    Cte = 1,
+    /// A subquery in FROM.
+    Derived = 2,
+    /// A table function.
+    Function = 3,
+}
+
+/// A relation in scope, or a CTE. Since ABI 0.10.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DbspecRelation {
+    /// As written, without quotes, qualified with dots; NULL for a derived table. A CTE's is in lower case.
+    pub name: *const c_char,
+    /// NULL if there is none.
+    pub alias: *const c_char,
+    pub kind: DbspecRelationKind,
+    /// The statement names the columns (`dbspec_completion_relation_column`, `dbspec_completion_cte_column`); else ask
+    /// the schema.
+    pub has_columns: bool,
+    pub column_count: usize,
+}
+
+/// What fits a parameter of a call with its own syntax. Since ABI 0.10.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbspecParameterSlot {
+    Expression = 0,
+    Type = 1,
+    /// One of the parameter's values.
+    Keyword = 2,
+    /// A new name.
+    Name = 3,
+    /// Expressions with commas between them.
+    List = 4,
+    Unknown = 5,
+}
+
+/// Since ABI 0.10.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DbspecParameter {
+    pub name: *const c_char,
+    pub slot: DbspecParameterSlot,
+    /// The words a keyword parameter takes (`dbspec_completion_parameter_value`).
+    pub value_count: usize,
+}
+
+/// A call around the innermost one. Since ABI 0.10.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DbspecCall {
+    pub function: *const c_char,
+    pub has_argument: bool,
+    pub argument: usize,
+}
+
+/// What fits at a cursor (`dbspec_profile_complete`). Immutable.
+pub struct DbspecCompletion {
+    info: DbspecCompletionInfo,
+    relations: Vec<DbspecRelation>,
+    relation_columns: Vec<Vec<*const c_char>>,
+    ctes: Vec<DbspecRelation>,
+    cte_columns: Vec<Vec<*const c_char>>,
+    parameters: Vec<DbspecParameter>,
+    parameter_values: Vec<Vec<*const c_char>>,
+    outer_calls: Vec<DbspecCall>,
+    _texts: Texts,
+}
+
+// SAFETY: the raw pointers point into `_texts`, which the handle owns and never changes.
+unsafe impl Send for DbspecCompletion {}
+// SAFETY: as above; the handle is immutable.
+unsafe impl Sync for DbspecCompletion {}
+
+impl DbspecCompletion {
+    fn new(c: &Completion<'_>) -> Result<Self> {
+        let mut texts = Texts::default();
+        let slots = c.slots.iter().fold(0, |bits, s| {
+            bits | match s {
+                Slot::Column => DBSPEC_SLOT_COLUMN,
+                Slot::Function => DBSPEC_SLOT_FUNCTION,
+                Slot::Keyword => DBSPEC_SLOT_KEYWORD,
+                Slot::Type => DBSPEC_SLOT_TYPE,
+                Slot::Relation => DBSPEC_SLOT_RELATION,
+                Slot::Table => DBSPEC_SLOT_TABLE,
+                Slot::Schema => DBSPEC_SLOT_SCHEMA,
+                Slot::NewName => DBSPEC_SLOT_NEW_NAME,
+                Slot::NewAlias => DBSPEC_SLOT_NEW_ALIAS,
+                Slot::Unknown => DBSPEC_SLOT_UNKNOWN,
+            }
+        });
+        let relation = |name, alias, kind, columns: &Option<Vec<String>>| DbspecRelation {
+            name,
+            alias,
+            kind,
+            has_columns: columns.is_some(),
+            column_count: columns.as_ref().map_or(0, Vec::len),
+        };
+        let (mut relations, mut relation_columns) = (Vec::new(), Vec::new());
+        for r in &c.relations {
+            let kind = match r.kind {
+                RelationKind::Table => DbspecRelationKind::Table,
+                RelationKind::Cte => DbspecRelationKind::Cte,
+                RelationKind::Derived => DbspecRelationKind::Derived,
+                RelationKind::Function => DbspecRelationKind::Function,
+            };
+            let name = texts.option(r.name.as_deref())?;
+            let alias = texts.option(r.alias.as_deref())?;
+            relations.push(relation(name, alias, kind, &r.columns));
+            relation_columns.push(texts.all(r.columns.as_deref().unwrap_or(&[]))?);
+        }
+        let (mut ctes, mut cte_columns) = (Vec::new(), Vec::new());
+        for cte in &c.ctes {
+            let name = texts.add(&cte.name)?;
+            ctes.push(relation(
+                name,
+                std::ptr::null(),
+                DbspecRelationKind::Cte,
+                &cte.columns,
+            ));
+            cte_columns.push(texts.all(cte.columns.as_deref().unwrap_or(&[]))?);
+        }
+        let mut call = |c: &Call| -> Result<DbspecCall> {
+            Ok(DbspecCall {
+                function: texts.add(&c.function)?,
+                has_argument: c.argument.is_some(),
+                argument: c.argument.unwrap_or(0),
+            })
+        };
+        let signature = c.signature.as_ref();
+        let inner = signature.map(|s| call(&s.call)).transpose()?;
+        let outer_calls: Vec<DbspecCall> = signature
+            .iter()
+            .flat_map(|s| &s.outer)
+            .map(&mut call)
+            .collect::<Result<_>>()?;
+        let (mut parameters, mut parameter_values) = (Vec::new(), Vec::new());
+        for p in signature.iter().flat_map(|s| &s.params) {
+            parameters.push(DbspecParameter {
+                name: texts.add(p.name)?,
+                slot: match p.slot {
+                    ParamSlot::Expression => DbspecParameterSlot::Expression,
+                    ParamSlot::Type => DbspecParameterSlot::Type,
+                    ParamSlot::Keyword => DbspecParameterSlot::Keyword,
+                    ParamSlot::Name => DbspecParameterSlot::Name,
+                    ParamSlot::List => DbspecParameterSlot::List,
+                    ParamSlot::Unknown => DbspecParameterSlot::Unknown,
+                },
+                value_count: p.values.len(),
+            });
+            parameter_values.push(texts.all(p.values)?);
+        }
+        let qualifier = c.qualifier.as_ref();
+        let qualifier_relation = qualifier.and_then(|q| q.relation);
+        Ok(DbspecCompletion {
+            info: DbspecCompletionInfo {
+                slots,
+                replace_start: c.replace.0,
+                replace_end: c.replace.1,
+                qualifier: texts.option(qualifier.map(|q| q.text.as_str()))?,
+                has_qualifier_relation: qualifier_relation.is_some(),
+                qualifier_relation: qualifier_relation.unwrap_or(0),
+                relation_count: relations.len(),
+                cte_count: ctes.len(),
+                function: inner.map_or(std::ptr::null(), |c| c.function),
+                has_argument: inner.is_some_and(|c| c.has_argument),
+                argument: inner.map_or(0, |c| c.argument),
+                parameter_count: parameters.len(),
+                outer_call_count: outer_calls.len(),
+            },
+            relations,
+            relation_columns,
+            ctes,
+            cte_columns,
+            parameters,
+            parameter_values,
+            outer_calls,
+            _texts: texts,
+        })
+    }
+}
+
+/// What fits at byte `offset` of `len` bytes of UTF-8 SQL at `sql`, a script or a statement, complete or not
+/// (ADR-0004; database-specs README, "Completion"). The library does not know the schema: the caller offers its own
+/// tables and columns for the slots and ranks the choices. An offset inside a character is taken as the character's
+/// start, one behind the end as the end. Since ABI 0.10.
+///
+/// On success `*out` receives a completion to free with `dbspec_completion_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `sql` valid for reads of `len` bytes (NULL only if `len` is 0);
+/// `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_complete(
+    profile: *const DbspecProfile,
+    sql: *const c_char,
+    len: usize,
+    offset: usize,
+    out: *mut *mut DbspecCompletion,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let sql = unsafe { input_arg(sql, len) }?;
+        let completion = DbspecCompletion::new(&profile.profile()?.complete(sql, offset)?)?;
+        *out = Box::into_raw(Box::new(completion));
+        Ok(())
+    })
+}
+
+/// The answer without its lists, written to `*out`.
+///
+/// # Safety
+/// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_completion_get(
+    completion: *const DbspecCompletion,
+    out: *mut DbspecCompletionInfo,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        // SAFETY: a live handle per the caller's contract when non-NULL.
+        let completion = unsafe { completion.as_ref() }
+            .ok_or_else(|| Error::InvalidArgument("completion is NULL".to_owned()))?;
+        *out = completion.info;
+        Ok(())
+    })
+}
+
+/// Relation number `index` in scope, copied to `*out`.
+///
+/// # Safety
+/// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_completion_relation(
+    completion: *const DbspecCompletion,
+    index: usize,
+    out: *mut DbspecRelation,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        // SAFETY: a live handle per the caller's contract when non-NULL.
+        let handle = unsafe { completion.as_ref() }
+            .ok_or_else(|| Error::InvalidArgument("completion is NULL".to_owned()))?;
+        *out = *at(&handle.relations, index, "relation")?;
+        Ok(())
+    })
+}
+
+/// The name of column number `k` of relation `index`, valid until the completion is freed.
+///
+/// # Safety
+/// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_completion_relation_column(
+    completion: *const DbspecCompletion,
+    index: usize,
+    k: usize,
+    out: *mut *const c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null();
+        // SAFETY: a live handle per the caller's contract when non-NULL.
+        let completion = unsafe { completion.as_ref() }
+            .ok_or_else(|| Error::InvalidArgument("completion is NULL".to_owned()))?;
+        let texts = at(&completion.relation_columns, index, "relation")?;
+        *out = *at(texts, k, "text")?;
+        Ok(())
+    })
+}
+
+/// CTE number `index` of the statement, copied to `*out`.
+///
+/// # Safety
+/// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_completion_cte(
+    completion: *const DbspecCompletion,
+    index: usize,
+    out: *mut DbspecRelation,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        // SAFETY: a live handle per the caller's contract when non-NULL.
+        let handle = unsafe { completion.as_ref() }
+            .ok_or_else(|| Error::InvalidArgument("completion is NULL".to_owned()))?;
+        *out = *at(&handle.ctes, index, "CTE")?;
+        Ok(())
+    })
+}
+
+/// The name of column number `k` of CTE `index`, valid until the completion is freed.
+///
+/// # Safety
+/// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_completion_cte_column(
+    completion: *const DbspecCompletion,
+    index: usize,
+    k: usize,
+    out: *mut *const c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null();
+        // SAFETY: a live handle per the caller's contract when non-NULL.
+        let completion = unsafe { completion.as_ref() }
+            .ok_or_else(|| Error::InvalidArgument("completion is NULL".to_owned()))?;
+        let texts = at(&completion.cte_columns, index, "CTE")?;
+        *out = *at(texts, k, "text")?;
+        Ok(())
+    })
+}
+
+/// Parameter number `index` at the cursor, copied to `*out`.
+///
+/// # Safety
+/// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_completion_parameter(
+    completion: *const DbspecCompletion,
+    index: usize,
+    out: *mut DbspecParameter,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        // SAFETY: a live handle per the caller's contract when non-NULL.
+        let handle = unsafe { completion.as_ref() }
+            .ok_or_else(|| Error::InvalidArgument("completion is NULL".to_owned()))?;
+        *out = *at(&handle.parameters, index, "parameter")?;
+        Ok(())
+    })
+}
+
+/// Word number `k` that parameter `index` takes, valid until the completion is freed.
+///
+/// # Safety
+/// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_completion_parameter_value(
+    completion: *const DbspecCompletion,
+    index: usize,
+    k: usize,
+    out: *mut *const c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null();
+        // SAFETY: a live handle per the caller's contract when non-NULL.
+        let completion = unsafe { completion.as_ref() }
+            .ok_or_else(|| Error::InvalidArgument("completion is NULL".to_owned()))?;
+        let texts = at(&completion.parameter_values, index, "parameter")?;
+        *out = *at(texts, k, "text")?;
+        Ok(())
+    })
+}
+
+/// Call number `index` around the innermost one, from the inside out, copied to `*out`.
+///
+/// # Safety
+/// `completion` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_completion_outer_call(
+    completion: *const DbspecCompletion,
+    index: usize,
+    out: *mut DbspecCall,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        // SAFETY: a live handle per the caller's contract when non-NULL.
+        let handle = unsafe { completion.as_ref() }
+            .ok_or_else(|| Error::InvalidArgument("completion is NULL".to_owned()))?;
+        *out = *at(&handle.outer_calls, index, "call")?;
+        Ok(())
+    })
+}
+
+/// Frees it. NULL is ignored.
+///
+/// # Safety
+/// `completion` must be NULL or a handle from `dbspec_profile_complete` that has not been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_completion_free(completion: *mut DbspecCompletion) {
+    if !completion.is_null() {
+        // SAFETY: allocated by `Box::into_raw`, per the caller's contract.
+        drop(unsafe { Box::from_raw(completion) });
+    }
+}
+
+/// The completion as JSON, like `dbspecs show complete --json`: `{"slots": [slot], "qualifier": {"text", "relation"} or
+/// null, "relations": [{"name", "kind", "alias"?, "columns"?}], "ctes": [{"name", "columns"?}], "replace": {"start",
+/// "end", "text"}, "signature": {"function", "argument", "signatures"?, "params"?, "outer"} or null}`, offsets in
+/// bytes. Since ABI 0.10.
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// As `dbspec_profile_complete`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_complete_json(
+    profile: *const DbspecProfile,
+    sql: *const c_char,
+    len: usize,
+    offset: usize,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let sql = unsafe { input_arg(sql, len) }?;
+        *out = into_c_string(profile.profile()?.complete_json(sql, offset)?)?;
+        Ok(())
+    })
+}
+
+/// Whether a function is written with parentheses. Since ABI 0.10.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbspecFunctionParens {
+    Required = 0,
+    /// `CURRENT_DATE`
+    None = 1,
+    Optional = 2,
+}
+
+/// A built-in function, or a construct such as `CAST` (`dbspec_function_list_get`). The strings are valid until the
+/// list is freed. Since ABI 0.10.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DbspecFunction {
+    pub name: *const c_char,
+    /// `DBSPEC_FUNCTION_KIND_*` bits.
+    pub kinds: u32,
+    /// Grammar rather than a function (`CAST(x AS type)`).
+    pub construct: bool,
+    pub parens: DbspecFunctionParens,
+    /// One sentence, or NULL.
+    pub description: *const c_char,
+    /// Link to the vendor's documentation, or NULL.
+    pub docs: *const c_char,
+}
+
+/// The functions of a server (`dbspec_profile_functions`). Immutable.
+pub struct DbspecFunctionList {
+    functions: Vec<DbspecFunction>,
+    _texts: Texts,
+}
+
+// SAFETY: the raw pointers point into `_texts`, which the list owns and never changes.
+unsafe impl Send for DbspecFunctionList {}
+// SAFETY: as above; the list is immutable.
+unsafe impl Sync for DbspecFunctionList {}
+
+fn function_entry(f: &FunctionInfo<'_>, texts: &mut Texts) -> Result<DbspecFunction> {
+    let kinds = f.kinds.iter().fold(0, |bits, k| {
+        bits | match k.as_str() {
+            "scalar" => DBSPEC_FUNCTION_KIND_SCALAR,
+            "aggregate" => DBSPEC_FUNCTION_KIND_AGGREGATE,
+            "window" => DBSPEC_FUNCTION_KIND_WINDOW,
+            "table" => DBSPEC_FUNCTION_KIND_TABLE,
+            "procedure" => DBSPEC_FUNCTION_KIND_PROCEDURE,
+            _ => 0,
+        }
+    });
+    Ok(DbspecFunction {
+        name: texts.add(f.name)?,
+        kinds,
+        construct: f.construct,
+        parens: match f.parens() {
+            FunctionParens::Required => DbspecFunctionParens::Required,
+            FunctionParens::None => DbspecFunctionParens::None,
+            FunctionParens::Optional => DbspecFunctionParens::Optional,
+        },
+        description: texts.option(f.description)?,
+        docs: texts.option(f.docs)?,
+    })
+}
+
+/// The built-in functions and constructs a client can offer on this server, sorted by name (database-specs README,
+/// "Functions"), without the engine's internal ones; an empty list if none is known for the version. Read it once per
+/// profile. Since ABI 0.10.
+///
+/// On success `*out` receives a list to free; on failure it is set to NULL.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_functions(
+    profile: *const DbspecProfile,
+    out: *mut *mut DbspecFunctionList,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        let mut texts = Texts::default();
+        let functions = profile
+            .profile()?
+            .functions()
+            .iter()
+            .filter(|f| !f.internal)
+            .map(|f| function_entry(f, &mut texts))
+            .collect::<Result<Vec<_>>>()?;
+        *out = Box::into_raw(Box::new(DbspecFunctionList {
+            functions,
+            _texts: texts,
+        }));
+        Ok(())
+    })
+}
+
+/// The number of entries in a list; 0 for NULL.
+///
+/// # Safety
+/// `list` must be NULL or a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_function_list_len(list: *const DbspecFunctionList) -> usize {
+    // SAFETY: a live list per the caller's contract when non-NULL.
+    unsafe { list.as_ref() }.map_or(0, |l| l.functions.len())
+}
+
+/// Function number `index` (from 0), copied to `*out`.
+///
+/// # Safety
+/// `list` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_function_list_get(
+    list: *const DbspecFunctionList,
+    index: usize,
+    out: *mut DbspecFunction,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        // SAFETY: a live handle per the caller's contract when non-NULL.
+        let handle = unsafe { list.as_ref() }
+            .ok_or_else(|| Error::InvalidArgument("list is NULL".to_owned()))?;
+        *out = *at(&handle.functions, index, "function")?;
+        Ok(())
+    })
+}
+
+/// Frees it. NULL is ignored.
+///
+/// # Safety
+/// `list` must be NULL or a handle from `dbspec_profile_functions` that has not been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_function_list_free(list: *mut DbspecFunctionList) {
+    if !list.is_null() {
+        // SAFETY: allocated by `Box::into_raw`, per the caller's contract.
+        drop(unsafe { Box::from_raw(list) });
+    }
+}
+
+/// The functions called `name` (ignoring case), or every function for NULL, as JSON with their signatures, like the
+/// `functions` of `dbspecs show functions --json`: `[{"name", "kinds", "signatures": [{"params", "returns"} or
+/// {"arity"} or {"min_arity"}], "forms"?: [{"text", "values"?, "notes"?}], "description"?, "docs"?, "notes"?,
+/// "internal"?, "construct"?}]`. Since ABI 0.10.
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `name` NULL or a NUL-terminated string; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_functions_json(
+    profile: *const DbspecProfile,
+    name: *const c_char,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        let name = if name.is_null() {
+            None
+        } else {
+            // SAFETY: forwarded caller contract.
+            Some(unsafe { str_arg(name, "name") }?)
+        };
+        *out = into_c_string(profile.profile()?.functions_json(name))?;
+        Ok(())
+    })
+}
+
+/// A spelling of a data type (`dbspec_type_list_get`). The strings are valid until the list is freed.
+/// Since ABI 0.10.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DbspecType {
+    /// The spelling: `INT4`, `double precision`.
+    pub name: *const c_char,
+    /// The type it spells: `INTEGER`.
+    pub type_name: *const c_char,
+    /// `integer`, `string`, `temporal`, ... (database-specs README, "Data types").
+    pub category: *const c_char,
+    /// Valid as a column type.
+    pub column: bool,
+    /// The engine has CAST; `cast`: the spelling is valid there.
+    pub has_cast: bool,
+    pub cast: bool,
+    /// Of the type, or NULL.
+    pub description: *const c_char,
+    pub docs: *const c_char,
+}
+
+/// The data types of a server (`dbspec_profile_types`). Immutable.
+pub struct DbspecTypeList {
+    types: Vec<DbspecType>,
+    _texts: Texts,
+}
+
+// SAFETY: the raw pointers point into `_texts`, which the list owns and never changes.
+unsafe impl Send for DbspecTypeList {}
+// SAFETY: as above; the list is immutable.
+unsafe impl Sync for DbspecTypeList {}
+
+fn type_entries(profile: &Profile<'_>, texts: &mut Texts) -> Result<Vec<DbspecType>> {
+    let mut out = Vec::new();
+    for t in profile.types() {
+        let type_name = texts.add(t.name)?;
+        let category = texts.add(t.category)?;
+        let description = texts.option(t.description)?;
+        let docs = texts.option(t.docs)?;
+        for s in &t.spellings {
+            out.push(DbspecType {
+                name: texts.add(s.name)?,
+                type_name,
+                category,
+                column: s.column,
+                has_cast: s.cast.is_some(),
+                cast: s.cast.unwrap_or(false),
+                description,
+                docs,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Every spelling of the data types of this server (database-specs README, "Data types"); an empty list if none is
+/// known for the version. Since ABI 0.10.
+///
+/// On success `*out` receives a list to free; on failure it is set to NULL.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_types(
+    profile: *const DbspecProfile,
+    out: *mut *mut DbspecTypeList,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        let mut texts = Texts::default();
+        let types = type_entries(&profile.profile()?, &mut texts)?;
+        *out = Box::into_raw(Box::new(DbspecTypeList {
+            types,
+            _texts: texts,
+        }));
+        Ok(())
+    })
+}
+
+/// The number of entries in a list; 0 for NULL.
+///
+/// # Safety
+/// `list` must be NULL or a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_type_list_len(list: *const DbspecTypeList) -> usize {
+    // SAFETY: a live list per the caller's contract when non-NULL.
+    unsafe { list.as_ref() }.map_or(0, |l| l.types.len())
+}
+
+/// Spelling number `index` (from 0), copied to `*out`.
+///
+/// # Safety
+/// `list` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_type_list_get(
+    list: *const DbspecTypeList,
+    index: usize,
+    out: *mut DbspecType,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        // SAFETY: a live handle per the caller's contract when non-NULL.
+        let handle = unsafe { list.as_ref() }
+            .ok_or_else(|| Error::InvalidArgument("list is NULL".to_owned()))?;
+        *out = *at(&handle.types, index, "type")?;
+        Ok(())
+    })
+}
+
+/// Frees it. NULL is ignored.
+///
+/// # Safety
+/// `list` must be NULL or a handle from `dbspec_profile_types` that has not been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_type_list_free(list: *mut DbspecTypeList) {
+    if !list.is_null() {
+        // SAFETY: allocated by `Box::into_raw`, per the caller's contract.
+        drop(unsafe { Box::from_raw(list) });
+    }
+}
+
+/// The data types as JSON, like the `types` of `dbspecs show types --json`: `[{"name", "category", "spellings":
+/// [{"name", "column", "cast"?, "strict"?, "reported"}], "params"?, "description"?, "docs"?, ...}]`.
+/// Since ABI 0.10.
+///
+/// On success `*out` receives a string to free with `dbspec_string_free`; on failure it is set to NULL.
+///
+/// # Safety
+/// `profile` must be NULL or a live handle; `out` NULL or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_types_json(
+    profile: *const DbspecProfile,
+    out: *mut *mut c_char,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        *out = into_c_string(profile.profile()?.types_json())?;
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3423,6 +4279,142 @@ mod tests {
         assert!(statement.statement_class.is_null());
         assert_eq!(statement.rows, DbspecStatementRows::Unknown);
         unsafe { dbspec_statement_info_list_free(list) };
+        unsafe { dbspec_profile_free(profile) };
+    }
+
+    /// ABI 0.10: completion and the catalogues.
+    #[test]
+    fn completion_and_catalogues() {
+        let (status, handle) = load(
+            r#"{"format_version": 8, "engines": {"e": {"name": "E", "lexical": "l"}},
+                "keywords": {"e": {"1": {"method": "grammar", "complete": true, "reserved": ["SELECT", "FROM", "AS"]}}},
+                "lexical": {"l": {
+                    "identifiers": {"quotes": [], "word_pattern": "[a-z_]+"},
+                    "statements": {"terminator": ";"}}},
+                "context": {"l": {"highlight": {"qualifier": ".", "call": "("}, "completion": {"clauses": [
+                    {"open": [["SELECT"]], "slot": "expression", "list": true},
+                    {"open": [["FROM"]], "slot": "relation", "list": true}]}}},
+                "types": {"e": {"versions": ["1"], "types": [{"name": "INT", "category": "integer", "spellings": [
+                    {"name": "int", "column": [{"since": "1"}], "reported": []}]}]}},
+                "functions": {"e": {"versions": ["1"], "functions": [
+                    {"name": "trim", "kinds": ["scalar"], "versions": [{"since": "1"}], "signatures": [{"arity": 1}],
+                     "forms": [{"text": "trim({both|leading} <s>)", "parens": "required", "parts": [
+                        {"param": "side", "slot": "keyword", "values": ["both", "leading"]},
+                        {"param": "s", "slot": "expression"}]}]},
+                    {"name": "secret", "kinds": ["scalar"], "versions": [{"since": "1"}], "internal": true}]}}}"#,
+        );
+        assert_eq!(status, DbspecStatus::Ok, "{:?}", last_error());
+        let mut profile = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_profile_new(handle, c"e".as_ptr(), 1, 0, 0, &mut profile) },
+            DbspecStatus::Ok
+        );
+        unsafe { dbspec_specs_free(handle) };
+        let text = |p| unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_owned();
+        let complete = |sql: &str, offset| {
+            let mut c = ptr::null_mut();
+            let status = unsafe {
+                dbspec_profile_complete(profile, sql.as_ptr().cast(), sql.len(), offset, &mut c)
+            };
+            assert_eq!(status, DbspecStatus::Ok, "{:?}", last_error());
+            let mut info = unsafe { std::mem::zeroed::<DbspecCompletionInfo>() };
+            assert_eq!(
+                unsafe { dbspec_completion_get(c, &mut info) },
+                DbspecStatus::Ok
+            );
+            (c, info)
+        };
+
+        let (c, info) = complete("select x.na from orders as x, (select a, b from t) d", 11);
+        assert_eq!(info.slots, DBSPEC_SLOT_COLUMN);
+        assert_eq!((info.replace_start, info.replace_end), (9, 11));
+        assert_eq!(text(info.qualifier), "x");
+        assert!(info.has_qualifier_relation && info.function.is_null());
+        assert_eq!((info.qualifier_relation, info.relation_count), (0, 2));
+        let mut relation = unsafe { std::mem::zeroed::<DbspecRelation>() };
+        assert_eq!(
+            unsafe { dbspec_completion_relation(c, 1, &mut relation) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(relation.kind, DbspecRelationKind::Derived);
+        assert!(relation.name.is_null() && relation.has_columns);
+        assert_eq!(
+            (text(relation.alias), relation.column_count),
+            ("d".to_owned(), 2)
+        );
+        let mut column = ptr::null();
+        assert_eq!(
+            unsafe { dbspec_completion_relation_column(c, 1, 1, &mut column) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(text(column), "b");
+        assert_eq!(
+            unsafe { dbspec_completion_relation_column(c, 1, 2, &mut column) },
+            DbspecStatus::InvalidArgument
+        );
+        assert!(column.is_null());
+        unsafe { dbspec_completion_free(c) };
+
+        let (c, info) = complete("select trim(", 12);
+        assert_eq!(text(info.function), "trim");
+        assert!(info.has_argument);
+        assert_eq!((info.slots, info.parameter_count), (DBSPEC_SLOT_KEYWORD, 1));
+        let mut parameter = unsafe { std::mem::zeroed::<DbspecParameter>() };
+        assert_eq!(
+            unsafe { dbspec_completion_parameter(c, 0, &mut parameter) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(
+            (parameter.slot, parameter.value_count),
+            (DbspecParameterSlot::Keyword, 2)
+        );
+        let mut value = ptr::null();
+        assert_eq!(
+            unsafe { dbspec_completion_parameter_value(c, 0, 1, &mut value) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(text(value), "leading");
+        unsafe { dbspec_completion_free(c) };
+
+        let mut functions = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_profile_functions(profile, &mut functions) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(unsafe { dbspec_function_list_len(functions) }, 1);
+        let mut function = unsafe { std::mem::zeroed::<DbspecFunction>() };
+        assert_eq!(
+            unsafe { dbspec_function_list_get(functions, 0, &mut function) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(text(function.name), "trim");
+        assert_eq!(function.kinds, DBSPEC_FUNCTION_KIND_SCALAR);
+        unsafe { dbspec_function_list_free(functions) };
+        let mut json = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_profile_functions_json(profile, c"TRIM".as_ptr(), &mut json) },
+            DbspecStatus::Ok
+        );
+        assert!(text(json).contains(r#""signatures":[{"arity":1}]"#));
+        unsafe { dbspec_string_free(json) };
+
+        let mut types = ptr::null_mut();
+        assert_eq!(
+            unsafe { dbspec_profile_types(profile, &mut types) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(unsafe { dbspec_type_list_len(types) }, 1);
+        let mut ty = unsafe { std::mem::zeroed::<DbspecType>() };
+        assert_eq!(
+            unsafe { dbspec_type_list_get(types, 0, &mut ty) },
+            DbspecStatus::Ok
+        );
+        assert_eq!(
+            (text(ty.name), text(ty.type_name)),
+            ("int".to_owned(), "INT".to_owned())
+        );
+        assert!(ty.column && !ty.has_cast);
+        unsafe { dbspec_type_list_free(types) };
         unsafe { dbspec_profile_free(profile) };
     }
 

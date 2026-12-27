@@ -1,6 +1,6 @@
 # ADR-0004 — Code completion: the context from the library, the schema from the client
 
-- Status: Proposed
+- Status: Accepted (2026-12-27); level 1 built (ABI 0.10), level 2 deferred
 - Date: 2026-12-13
 - Deciders: Harald Lapp (project owner)
 
@@ -35,7 +35,7 @@ waits a long time.
 
 ## Decision
 
-Proposed:
+Accepted:
 
 1. **The library answers the context and the spec candidates; the client owns the schema.** libdbspec gets one
    query, "complete at offset", that returns, for the unit around the offset:
@@ -46,7 +46,9 @@ Proposed:
    - the range the choice replaces (the word being typed, quotes included);
    - for signature help, the function call and the argument index the cursor is in;
    - the spec candidates for the slots: keywords, built-in functions with their signatures, data types, filtered by
-     engine and version.
+     engine and version. They depend on the server, not on the cursor, so they are lists of the profile
+     (`dbspec_profile_functions`, `dbspec_profile_types`, the keyword list) that a client reads once, not part of
+     every answer.
 
    It never learns the database's schema: no catalog callback and no cache. The client resolves the object slots
    against its own schema cache, filled with the library's introspection queries, then ranks and presents. Like
@@ -57,7 +59,10 @@ Proposed:
    - **Level 1, context from the tokens:** the tokens of the unit and **context rules as data** in database-specs:
      which keywords open which slot (`FROM`, `JOIN`, `UPDATE`, `INTO` a table; the select list, `WHERE`, `ON`,
      `GROUP BY` a column or expression), how a relation and its alias are introduced, where a function call's
-     arguments are. Generic code applies them; no engine's keywords are in the library. Built after highlighting
+     arguments are. Generic code applies them; no engine's keywords are in the library.
+     As built, the library still has a few fixed word lists (`words` in `src/completion.rs`: words before `(` that are
+     no calls, what starts a subquery, what ends a select list): database-specs' reference keeps them in its tooling,
+     not in the bundle. They belong into the bundle and are to be read from there. Built after highlighting
      (roadmap step 2), because it needs the function and type lists highlighting needs; before the syntax check.
    - **Level 2, context from the grammar:** the expected-token set of the matcher (roadmap step 4) and the
      identifier roles of the grammar (point 4). It replaces level 1 for a statement where the grammar coverage data

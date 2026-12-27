@@ -163,6 +163,38 @@ dbspec_profile_classify(session, sql, len, &facts);
 - A statement no rule knows has a NULL class and `UNKNOWN` facts. `DEPENDS` means that the words do not decide it
   (`CALL`, `EXECUTE`).
 
+### Completion
+
+Since ABI 0.10 ([ADR-0004](docs/adr/0004-code-completion-context-from-the-library-schema-from-the-client.md)). The
+library says what fits at a cursor; the program fills in its own tables and columns, ranks and shows them. The library
+never sees the schema.
+
+```c
+DbspecCompletion *c = NULL;                 /* sql: a script or a statement, complete or not; offset in bytes */
+dbspec_profile_complete(session, sql, len, offset, &c);
+DbspecCompletionInfo fits;
+dbspec_completion_get(c, &fits);
+if (fits.slots & DBSPEC_SLOT_RELATION)      /* FROM |: schemas, tables, and the CTEs of the statement */
+    offer_tables(fits.qualifier);           /* the schema in FROM shop.|, else NULL */
+if (fits.slots & DBSPEC_SLOT_COLUMN) {
+    DbspecRelation r;                       /* o.|: the relation o names; else every one of fits.relation_count */
+    if (fits.has_qualifier_relation) {
+        dbspec_completion_relation(c, fits.qualifier_relation, &r);
+        offer_columns(r.name);              /* r.has_columns: the statement names them (a CTE, a subquery) */
+    }
+}
+if (fits.slots & DBSPEC_SLOT_FUNCTION) offer_functions();   /* dbspec_profile_functions, read once */
+replace(fits.replace_start, fits.replace_end, choice);
+dbspec_completion_free(c);
+```
+
+- `slots` is 0 where there is nothing to complete (in a string, comment, number, variable) and `DBSPEC_SLOT_UNKNOWN`
+  where the rules do not know the position.
+- `function` and `argument` are the call the cursor is in, for signature help; `dbspec_profile_functions_json` has the
+  signatures. For calls with their own syntax (`TRIM`, `EXTRACT`) `dbspec_completion_parameter` gives the parameters.
+- `dbspec_profile_functions` and `dbspec_profile_types` are the lists for the version. The bundle knows a function's
+  kinds and documentation link only as of the newest version (MySQL 5.6 lists `AVG` as a window function, too).
+
 ### Queries
 
 A query contract (`introspection.list-columns`, ...) returns the same columns on every engine. The library picks
@@ -270,6 +302,7 @@ scripts/update-lexer-fixtures.py ../database-specs       # tokens / statements o
 scripts/update-highlight-fixtures.py ../database-specs   # token classes of dbspecs show highlight (context rules)
 scripts/update-error-fixtures.py ../database-specs       # locations and classes of server errors (dbspecs show errors)
 scripts/update-statement-fixtures.py ../database-specs   # statement classes and facts (dbspecs show statement)
+scripts/update-completion-fixtures.py ../database-specs  # completion, functions, types (dbspecs show complete / ...)
 scripts/update-query-fixtures.py ../database-specs       # queries, placeholders, transforms, quoting (reference)
 scripts/update-operation-fixtures.py ../database-specs   # rendered operation statements of dbspecs show operation
 cargo build --release --target x86_64-pc-windows-gnu   # Win64 (needs MinGW-w64)

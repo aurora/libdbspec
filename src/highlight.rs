@@ -7,10 +7,11 @@ use std::collections::{BTreeMap, HashSet};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::catalog::Catalog;
+use crate::completion::CompletionDoc;
 use crate::error::{Error, Result};
 use crate::lexer::{Token, TokenKind};
 use crate::profile::{KeywordStatus, Profile};
-use crate::version::{Range, Version, parse_components, parse_version};
 
 /// The class of a token. The names (`as_str`) are database-specs'.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -104,13 +105,13 @@ type Seq = Vec<String>;
 
 #[derive(Debug, Default)]
 pub(crate) struct HighlightRules {
-    qualifier: Option<String>,
+    pub(crate) qualifier: Option<String>,
     qualifier_reserved: bool,
     call: Option<String>,
     no_calls_in: Vec<Seq>,
     name_lists: bool,
     names_after: Vec<NamesAfter>,
-    name_skip: Vec<Seq>,
+    pub(crate) name_skip: Vec<Seq>,
     not_names: HashSet<String>,
     type_after: Vec<TypeAfter>,
     types_in_calls: Vec<TypesInCall>,
@@ -152,86 +153,12 @@ struct DefinitionAfter {
     within: Vec<Seq>,
 }
 
-/// A spelling of a data type (`DOUBLE PRECISION`: upper-case words) and where it is valid.
-#[derive(Debug)]
-struct Spelling {
-    words: Vec<String>,
-    column: Vec<Range>,
-    /// `None`: the engine has no CAST; the column ranges count.
-    cast: Option<Vec<Range>>,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct TypeList {
-    versions: Vec<String>,
-    spellings: Vec<Spelling>,
-}
-
-#[derive(Debug)]
-struct Function {
-    name: String,
-    versions: Vec<Range>,
-    internal: bool,
-    construct: bool,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct FunctionList {
-    versions: Vec<String>,
-    functions: Vec<Function>,
-}
-
 #[derive(Deserialize)]
 pub(crate) struct ContextDoc {
     #[serde(default)]
     highlight: Map<String, Value>,
-}
-
-#[derive(Deserialize)]
-struct RangeDoc {
-    since: Option<String>,
-    until: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct SpellingDoc {
-    name: String,
     #[serde(default)]
-    column: Vec<RangeDoc>,
-    cast: Option<Vec<RangeDoc>>,
-}
-
-#[derive(Deserialize)]
-struct TypeDoc {
-    #[serde(default)]
-    spellings: Vec<SpellingDoc>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct TypeListDoc {
-    #[serde(default)]
-    versions: Vec<String>,
-    #[serde(default)]
-    types: Vec<TypeDoc>,
-}
-
-#[derive(Deserialize)]
-struct FunctionDoc {
-    name: String,
-    #[serde(default)]
-    versions: Vec<RangeDoc>,
-    #[serde(default)]
-    internal: bool,
-    #[serde(default)]
-    construct: bool,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct FunctionListDoc {
-    #[serde(default)]
-    versions: Vec<String>,
-    #[serde(default)]
-    functions: Vec<FunctionDoc>,
+    pub(crate) completion: Option<CompletionDoc>,
 }
 
 #[derive(Deserialize)]
@@ -246,54 +173,6 @@ struct GrammarDoc {
 pub(crate) struct SyntaxDoc {
     #[serde(default)]
     grammars: BTreeMap<String, GrammarDoc>,
-}
-
-fn ranges(docs: Vec<RangeDoc>, field: &str) -> Result<Vec<Range>> {
-    docs.into_iter()
-        .map(|r| Range::parse(r.since.as_deref(), r.until.as_deref(), field))
-        .collect()
-}
-
-impl TypeList {
-    pub(crate) fn from_doc(engine: &str, doc: TypeListDoc) -> Result<Self> {
-        let field = format!("types.{engine}");
-        let mut spellings = Vec::new();
-        for t in doc.types {
-            for s in t.spellings {
-                spellings.push(Spelling {
-                    words: s.name.split_whitespace().map(str::to_uppercase).collect(),
-                    column: ranges(s.column, &field)?,
-                    cast: s.cast.map(|c| ranges(c, &field)).transpose()?,
-                });
-            }
-        }
-        Ok(TypeList {
-            versions: doc.versions,
-            spellings,
-        })
-    }
-}
-
-impl FunctionList {
-    pub(crate) fn from_doc(engine: &str, doc: FunctionListDoc) -> Result<Self> {
-        let field = format!("functions.{engine}");
-        let functions = doc
-            .functions
-            .into_iter()
-            .map(|f| {
-                Ok(Function {
-                    name: f.name.to_uppercase(),
-                    versions: ranges(f.versions, &field)?,
-                    internal: f.internal,
-                    construct: f.construct,
-                })
-            })
-            .collect::<Result<_>>()?;
-        Ok(FunctionList {
-            versions: doc.versions,
-            functions,
-        })
-    }
 }
 
 /// The keywords (`'WORD'` literals) of the grammars of an engine, upper case unless the grammar's keywords are
@@ -449,8 +328,8 @@ fn flag(value: Option<&Value>) -> bool {
 }
 
 impl HighlightRules {
-    pub(crate) fn from_doc(dialect: &str, doc: ContextDoc) -> Result<Self> {
-        let h = doc.highlight;
+    pub(crate) fn from_doc(dialect: &str, doc: &ContextDoc) -> Result<Self> {
+        let h = &doc.highlight;
         let at = |key: &str| format!("context.{dialect}.highlight.{key}");
         let entries = |key: &str| -> Result<Vec<Map<String, Value>>> {
             match h.get(key) {
@@ -550,96 +429,6 @@ impl HighlightRules {
             definition_after,
             not_columns: upper_set(h.get("not_columns"), &at("not_columns"))?,
         })
-    }
-}
-
-/// The index of the list for `want` among tested versions, by the rule the type and function lists use (README,
-/// "Keyword lists"): the same version; else the closest of the same series (the older one on a tie); else the newest
-/// older version.
-pub(crate) fn resolve_listed(versions: &[String], want: Version) -> Option<usize> {
-    let parsed: Vec<(Vec<u32>, Version)> = versions
-        .iter()
-        .filter_map(|v| {
-            let parts = parse_components(v, "versions").ok()?;
-            let version = parse_version(v, "versions").ok()?;
-            Some((parts, version))
-        })
-        .collect();
-    if let Some(k) = parsed.iter().position(|(_, v)| *v == want) {
-        return Some(k);
-    }
-    let w = [want.major, want.minor, want.patch];
-    let series = |parts: &[u32]| parts.len().saturating_sub(1).max(1);
-    let same = parsed
-        .iter()
-        .enumerate()
-        .filter(|(_, (p, _))| p.len() <= 3 && p[..series(p)] == w[..series(p)])
-        .min_by_key(|(_, (p, v))| {
-            let last = *p.last().expect("a version has components");
-            (last.abs_diff(w[series(p).min(2)]), *v)
-        });
-    if let Some((k, _)) = same {
-        return Some(k);
-    }
-    parsed
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, v))| *v < want)
-        .max_by_key(|(_, (_, v))| *v)
-        .map(|(k, _)| k)
-}
-
-/// What the context rules need of the version's type and function lists; computed once per profile.
-#[derive(Debug, Default)]
-pub(crate) struct Catalog {
-    /// Upper-case words, longest first.
-    column_types: Vec<Vec<String>>,
-    cast_types: Vec<Vec<String>>,
-    functions: HashSet<String>,
-}
-
-impl Catalog {
-    pub(crate) fn new(
-        types: Option<&TypeList>,
-        functions: Option<&FunctionList>,
-        version: Version,
-    ) -> Self {
-        let mut catalog = Catalog::default();
-        if let Some(list) = types
-            && let Some(k) = resolve_listed(&list.versions, version)
-        {
-            let at = parse_version(&list.versions[k], "versions").expect("resolved");
-            let has = |r: &[Range]| r.iter().any(|r| r.contains(at));
-            let mut column: Vec<Vec<String>> = Vec::new();
-            let mut cast: Vec<Vec<String>> = Vec::new();
-            for s in &list.spellings {
-                if has(&s.column) && !column.contains(&s.words) {
-                    column.push(s.words.clone());
-                }
-                let in_cast = s.cast.as_deref().map_or(has(&s.column), has);
-                if in_cast && !cast.contains(&s.words) {
-                    cast.push(s.words.clone());
-                }
-            }
-            column.sort_by_key(|w| std::cmp::Reverse(w.len()));
-            cast.sort_by_key(|w| std::cmp::Reverse(w.len()));
-            catalog.column_types = column;
-            catalog.cast_types = cast;
-        }
-        if let Some(list) = functions {
-            let listed = resolve_listed(&list.versions, version)
-                .map(|k| parse_version(&list.versions[k], "versions").expect("resolved"));
-            for f in &list.functions {
-                let at = if f.construct { Some(version) } else { listed };
-                if let Some(at) = at
-                    && !(f.internal && !f.construct)
-                    && f.versions.iter().any(|r| r.contains(at))
-                {
-                    catalog.functions.insert(f.name.clone());
-                }
-            }
-        }
-        catalog
     }
 }
 

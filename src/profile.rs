@@ -9,8 +9,10 @@ use std::sync::{Arc, OnceLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::catalog::Catalog;
+use crate::completion::CompletionRules;
 use crate::error::{Error, Result};
-use crate::highlight::{self, Catalog, ClassifiedToken, HighlightRules};
+use crate::highlight::{self, ClassifiedToken, HighlightRules};
 use crate::lexer::{Lexer, Token, Unit};
 use crate::lexical::Lexical;
 use crate::specs::{KeywordList, Specs};
@@ -243,6 +245,12 @@ impl<'s> Profile<'s> {
     pub(crate) fn highlight_rules(&self) -> Option<&'s HighlightRules> {
         let lexical = self.specs.engines[self.engine].lexical.as_ref()?;
         self.specs.contexts.get(lexical)
+    }
+
+    /// The completion rules of the engine's dialect, if it has any.
+    pub(crate) fn completion_rules(&self) -> Option<&'s CompletionRules> {
+        let lexical = self.specs.engines[self.engine].lexical.as_ref()?;
+        self.specs.completions.get(lexical)
     }
 
     pub(crate) fn catalog(&self) -> &Catalog {

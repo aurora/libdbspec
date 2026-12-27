@@ -39,6 +39,9 @@ begin
     Info := Profile.ErrorInfo(DbServerError('1213', Msg));  // Info.ErrorClass 'deadlock', Info.Retry drTransaction
     Loc := Profile.LocateError(Sql, DbServerError('1064', Msg));  // Loc.Located, Loc.StartIndex..Loc.EndIndex
     if Profile.Classify(Sql)[0].Transaction = stImplicitCommit then ...;
+    C := Profile.Complete(Sql, Cursor);                    // C.Slots, C.Relations, C.StartIndex..C.EndIndex
+    if (slColumn in C.Slots) and (C.QualifierRelation >= 0) then
+      OfferColumns(C.Relations[C.QualifierRelation]);
     if Profile.TryOperation('ddl.add-column', Op) then
     try
       for Sql in Op.Render([DbParam('table', 'shop.orders'), DbParam('column', 'note'),

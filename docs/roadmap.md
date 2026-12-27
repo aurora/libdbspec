@@ -70,7 +70,7 @@ lines; the Pascal binding gives offsets in its string unit).
 
 ## 2a. Code completion, level 1
 
-*Both.* Decision (proposed): [ADR-0004](adr/0004-code-completion-context-from-the-library-schema-from-the-client.md).
+*Both.* Decision: [ADR-0004](adr/0004-code-completion-context-from-the-library-schema-from-the-client.md).
 The library answers what fits at an offset; the client fills in the database's names from its own schema cache
 (filled with the introspection queries) and ranks and shows them. The library never sees the schema.
 
@@ -83,7 +83,10 @@ The library answers what fits at an offset; the client fills in the database's n
   introduced; a corpus of cursor positions with the expected answers, as for splitting.
 - Needs the function and data type lists of step 2.
 
-Until then QueryMole can offer keyword completion from the profile's keyword list alone.
+Done (ABI 0.10): `dbspec_profile_complete`, `dbspec_profile_functions`, `dbspec_profile_types`, conformant with
+`dbspecs show complete` / `functions` / `types`. Open: the reference's fixed word lists (which words before `(` are no
+calls, what starts a subquery, ...) are in the library's code because the bundle does not have them; database-specs
+should put them into the bundle. The same goes for the words of the WITH prefix in the statement classification.
 
 ## 3. Statements and server errors
 
