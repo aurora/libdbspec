@@ -1,6 +1,6 @@
 [package]
 name = "dbspec"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Reads the database-specs bundle (engine detection, capabilities, lexical rules) behind a stable C ABI"
