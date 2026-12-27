@@ -149,9 +149,49 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  macos:
+    name: macOS arm64
+    needs: [plan, bundle]
+    runs-on: macos-15
+    env:
+      # The oldest macOS on Apple Silicon.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - name: Build
+        # @rpath: the program that ships the library says where it is.
+        run: |
+          cargo rustc --lib --release --locked --target aarch64-apple-darwin -- \
+            -C link-arg=-Wl,-install_name,@rpath/libdbspec.dylib
+      - uses: actions/download-artifact@v4
+        with:
+          name: bundle-json
+      - name: Signature (ad hoc; Apple Silicon loads no unsigned code)
+        run: codesign --verify --strict --verbose target/aarch64-apple-darwin/release/libdbspec.dylib
+      - name: C smoke test against the release library
+        run: |
+          mkdir lib && cp target/aarch64-apple-darwin/release/libdbspec.dylib lib/
+          cc -std=c99 -Wall -Wextra -Werror -pedantic -Iinclude tests/c/smoke.c -Llib -ldbspec \
+            -Wl,-rpath,"$PWD/lib" -o smoke
+          ./smoke dist-json.json
+      - name: Package (checks architecture, macOS version, install name and loaded libraries)
+        run: |
+          scripts/package-release.py macos-arm64 "${{ needs.plan.outputs.version }}" \
+            target/aarch64-apple-darwin/release/libdbspec.dylib dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-macos-arm64
+          path: dist/*
+          if-no-files-found: error
+
   release:
     name: Publish release
-    needs: [plan, verify-ci, bundle, linux, windows]
+    needs: [plan, verify-ci, bundle, linux, windows, macos]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -182,6 +222,7 @@ jobs:
           |-------|----------|--------------------------|
           | \`dbspec-$version-linux-x64.tar.gz\` | \`libdbspec.so\` (glibc 2.28 or newer), \`dbspec.h\` | Rust tests, C smoke test, Pascal binding tests (CI); C smoke test of this build |
           | \`dbspec-$version-windows-x64.zip\` | \`dbspec.dll\`, \`libdbspec.dll.a\` (MinGW, no runtime DLLs), \`dbspec.h\` | Rust tests and C smoke test on Windows (CI); Pascal not tested on Windows |
+          | \`dbspec-$version-macos-arm64.tar.gz\` | \`libdbspec.dylib\` (Apple Silicon, macOS 11 or newer, signed ad hoc, not notarised), \`dbspec.h\` | Rust tests, C smoke test, Pascal binding tests on macOS (CI); C smoke test of this build |
           | \`db-specs-$version.zip\` | \`db-specs.json\` (no \`verification\` section), database-specs' MIT licence | conformance tests (CI) |
 
           The Pascal binding is source: \`bindings/pascal\` in this tag. \`scripts/fetch-release.py\` downloads and

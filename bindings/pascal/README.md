@@ -57,7 +57,7 @@ end;
 ```
 
 - **Loading:** on first use, from `DbSpecLibraryName`, else the `DBSPEC_LIBRARY` environment variable, else next to
-  the executable, else the system search path. The ABI version is checked (same major, minor at least the
+  the executable, else (macOS) in the application bundle's `Contents/Frameworks`, else the system search path. The ABI version is checked (same major, minor at least the
   binding's); `DbSpecTryLoad` lets a program run on without the library.
 - **Errors** raise `EDbSpecError` with `Status` (`DBSPEC_STATUS_*` in `DbSpec.Native`) and the library's message.
   `TryQuery` / `TryOperation` return `False` for `DBSPEC_STATUS_NO_VARIANT` (the server has no variant), which is

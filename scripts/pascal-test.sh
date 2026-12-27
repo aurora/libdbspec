@@ -11,6 +11,7 @@ set -f   # keep '*' in FPC_OPTS for the compiler
 fpc -Mdelphi -g -Sa -Cr -Fubindings/pascal/src -Fubindings/pascal/tests -FUtarget/pascal/units -FEtarget/pascal \
   ${FPC_OPTS:-} -vewn bindings/pascal/tests/DbSpecTests.lpr
 set +f
-export DBSPEC_LIBRARY="$PWD/target/debug/libdbspec.so"
+case "$(uname -s)" in Darwin) library=libdbspec.dylib ;; *) library=libdbspec.so ;; esac
+export DBSPEC_LIBRARY="$PWD/target/debug/$library"
 export DBSPEC_BUNDLE="${DBSPEC_BUNDLE:-vendor/database-specs/dist/db-specs.json}"
 target/pascal/DbSpecTests --all --format=plain "$@"

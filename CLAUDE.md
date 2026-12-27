@@ -58,5 +58,5 @@ scripts/fetch-release.py DEST [--tag vX.Y.Z]     # a release's library and bundl
 - Capabilities are four-valued (supported / partial / unsupported / unknown), never a boolean.
 - **Releases** (ADR-0003): tag `vX.Y.Z` equal to `Cargo.toml`'s version, only after CI passed for the commit; new ABI
   functions raise the minor, data-only pin moves and fixes the patch. `.github/workflows/release.yml` builds, checks
-  (glibc 2.28, DLL imports, no `verification` in the bundle) and publishes; started by hand it is a dry run. Tag and
+  (glibc 2.28, DLL imports, macOS version and install name, no `verification` in the bundle) and publishes; started by hand it is a dry run. Tag and
   push only when the user says so.

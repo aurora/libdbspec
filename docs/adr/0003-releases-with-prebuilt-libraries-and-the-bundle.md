@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-13
 - Deciders: Harald Lapp (project owner)
+- Amended: 2026-12-27, macOS arm64 added to the release's list (point 2)
 
 ## Context
 
@@ -52,13 +53,18 @@ Accepted:
      `x86_64-pc-windows-gnu` as CI does today, the target QueryMole's fallback builds as well. The workflow fails if
      the DLL imports anything but Windows system DLLs (`objdump -p`), so no MinGW runtime DLL (`libgcc_s_seh-1.dll`,
      `libwinpthread-1.dll`) and no Visual C++ runtime has to be shipped with it;
-   - both archives contain `include/dbspec.h`, `LICENSE` (MPL-2.0) and `BUILD-INFO.txt` (libdbspec commit, Rust
+   - `dbspec-<version>-macos-arm64.tar.gz` (added 2026-12-27: QueryMole builds for Apple Silicon, its ADR-0059):
+     `libdbspec.dylib`, built on a macOS runner for `aarch64-apple-darwin` with macOS 11.0 as the oldest version and
+     the install name `@rpath/libdbspec.dylib`. The workflow fails if the library needs a newer macOS, has another
+     install name or loads anything but system libraries (`otool`). It is signed ad hoc by the linker, not notarised;
+     the program that ships it signs its bundle. Intel Macs and a universal library only when a consumer needs them;
+   - the library archives contain `include/dbspec.h`, `LICENSE` (MPL-2.0) and `BUILD-INFO.txt` (libdbspec commit, Rust
      target and version, ABI version, database-specs commit, bundle `format_version`, SHA-256 of the library);
    - `db-specs-<version>.zip`: the bundle `db-specs.json` built from the pinned database-specs commit, its
      `LICENSE` (MIT) and `BUILD-INFO.txt`; the workflow fails if the bundle has a `verification` section;
    - `SHA256SUMS` over every asset.
 
-   Only shared libraries are published. The static library and other targets (macOS, Linux arm64, 32-bit Windows)
+   Only shared libraries are published. The static library and other targets (macOS on Intel, Linux arm64, 32-bit Windows)
    can be built from source; adding one to the release is a change to this ADR's list, not a new decision. The
    Pascal binding is source and comes with the tag (GitHub's source archive, or the submodule).
 
@@ -75,7 +81,8 @@ Accepted:
 
 5. **Tested before published.** Linux: the existing CI (`cargo test` with the conformance fixtures, C smoke test,
    Pascal tests), and the C smoke test once more against the `manylinux` build. Windows: `cargo test` and the C
-   smoke test for `x86_64-pc-windows-gnu` on a Windows runner, added to CI with the release workflow. The release
+   smoke test for `x86_64-pc-windows-gnu` on a Windows runner, added to CI with the release workflow. macOS: `cargo test`, the C smoke test and the Pascal tests on an Apple
+   Silicon runner, and the C smoke test once more against the release library. The release
    notes say what was tested where; the Pascal tests on Windows are not part of this decision.
 
 6. **A fetch script for consumers:** `scripts/fetch-release.py` (Python standard library only) downloads the

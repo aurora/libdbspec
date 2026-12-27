@@ -61,6 +61,47 @@ jobs:
       - name: C smoke test
         run: scripts/c-smoke.sh
 
+  macos-test:
+    # ADR-0003: the macOS library (Apple Silicon) is tested on macOS: Rust tests, C smoke test, Pascal binding.
+    runs-on: macos-15
+    env:
+      # Free Pascal 3.2.2 is weak on arm64; the compiler QueryMole uses for its macOS build.
+      FPC_DMG: fpc-3.2.4rc1a.intelarm64-macosx.dmg
+      FPC_URL: https://downloads.sourceforge.net/project/lazarus/Lazarus%20macOS%20aarch64/Lazarus%204.8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v6
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the database-specs bundle
+        run: scripts/build-bundle.sh
+      - name: Test
+        run: cargo test
+      - name: C smoke test
+        run: scripts/c-smoke.sh
+      - name: Cache Free Pascal
+        id: fpc
+        uses: actions/cache@v4
+        with:
+          path: fpc-cache
+          key: fpc-3.2.4rc1a-macos
+      - name: Download Free Pascal
+        if: steps.fpc.outputs.cache-hit != 'true'
+        run: mkdir -p fpc-cache && curl -fsSL --retry 3 -A Wget -o "fpc-cache/$FPC_DMG" "$FPC_URL/$FPC_DMG"
+      - name: Install Free Pascal
+        run: |
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "fpc-cache/$FPC_DMG"
+          sudo installer -pkg "$(find "$mnt" -maxdepth 2 -name '*.pkg' | head -1)" -target /
+          hdiutil detach "$mnt"
+          fpc -iTP -iTO
+      - name: Pascal binding tests
+        env:
+          FPC_OPTS: -k-ld_classic -Fu/usr/local/lib/fpc/3.2.4/units/aarch64-darwin/*
+        run: scripts/pascal-test.sh
+
   windows-gnu:
     # The target QueryMole builds for: Win64, cross-compiled from Linux with MinGW-w64.
     runs-on: ubuntu-latest

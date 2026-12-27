@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Downloads a libdbspec release's library and bundle and checks them against its SHA256SUMS (ADR-0003).
 
-    scripts/fetch-release.py DEST [--tag vX.Y.Z] [--platform linux-x64|windows-x64] [--no-bundle]
+    scripts/fetch-release.py DEST [--tag vX.Y.Z] [--platform PLATFORM] [--no-bundle]
+
+PLATFORM: linux-x64, windows-x64 or macos-arm64 (since v0.5.0); default: this computer's.
 
 Without --tag, the tag the libdbspec checkout this script lives in is on (a consumer's submodule); a checkout that
 is not exactly on a release tag is an error (exit 3), so the consumer can fall back to building from source.
 
-DEST receives the library (libdbspec.so, or dbspec.dll and libdbspec.dll.a), db-specs.json, and in DEST/licenses
-libdbspec's and database-specs' licence texts; the archives' BUILD-INFO.txt files go to DEST/licenses as well.
+DEST receives the library (libdbspec.so, libdbspec.dylib, or dbspec.dll and libdbspec.dll.a), db-specs.json, and in
+DEST/licenses libdbspec's and database-specs' licence texts; the archives' BUILD-INFO.txt files go to DEST/licenses as well.
 Set GITHUB_TOKEN for higher rate limits. Python standard library only.
 """
 
@@ -29,14 +31,11 @@ root = Path(__file__).resolve().parent.parent
 
 
 def host_platform() -> str:
-    machine = platform.machine().lower()
-    if machine not in ("x86_64", "amd64"):
-        sys.exit(f"no prebuilt library for {machine}; build libdbspec from source")
-    if sys.platform.startswith("linux"):
-        return "linux-x64"
-    if sys.platform == "win32":
-        return "windows-x64"
-    sys.exit(f"no prebuilt library for {sys.platform}; build libdbspec from source")
+    system = "linux" if sys.platform.startswith("linux") else sys.platform
+    machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
+    found = {("linux", "x86_64"): "linux-x64", ("win32", "x86_64"): "windows-x64",
+             ("darwin", "arm64"): "macos-arm64"}.get((system, machine))
+    return found or sys.exit(f"no prebuilt library for {system} on {machine}; build libdbspec from source")
 
 
 def current_tag() -> str:
@@ -87,7 +86,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("dest", type=Path)
     parser.add_argument("--tag")
-    parser.add_argument("--platform", choices=["linux-x64", "windows-x64"])
+    parser.add_argument("--platform", choices=["linux-x64", "windows-x64", "macos-arm64"])
     parser.add_argument("--no-bundle", action="store_true")
     parser.add_argument("--base-url", help="where the assets are (default: the GitHub release of the tag)")
     args = parser.parse_args()
@@ -131,7 +130,7 @@ def main() -> None:
             else:
                 out = args.dest / name
             out.write_bytes(content)
-            if name.endswith(".so"):
+            if name.endswith((".so", ".dylib")):
                 out.chmod(0o755)
             print(out)
     print(f"libdbspec {version} ({target}) installed in {args.dest}")

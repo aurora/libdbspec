@@ -17,7 +17,8 @@ operations (statements rendered from the operation templates). A Pascal binding 
 ## Getting it
 
 Releases ([ADR-0003](docs/adr/0003-releases-with-prebuilt-libraries-and-the-bundle.md)) carry `libdbspec.so` (Linux
-x64, glibc 2.28 or newer), `dbspec.dll` with its import library (Windows x64, MinGW, no runtime DLLs), the header,
+x64, glibc 2.28 or newer), `dbspec.dll` with its import library (Windows x64, MinGW, no runtime DLLs), since
+v0.5.0 `libdbspec.dylib` (Apple Silicon, macOS 11 or newer), the header,
 the bundle `db-specs.json` the release was tested with, and `SHA256SUMS`. Ship the library and the bundle next to
 your program. `scripts/fetch-release.py DEST` downloads and checks them for the tag a checkout (for example a
 submodule) is on; on a commit that is not a release tag it exits with 3, and you build from source:

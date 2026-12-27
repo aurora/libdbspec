@@ -3,11 +3,14 @@
 
     scripts/package-release.py linux-x64   VERSION LIBRARY            OUT [--glibc-max 2.28] [--objdump objdump]
     scripts/package-release.py windows-x64 VERSION DLL IMPORT_LIBRARY OUT [--objdump x86_64-w64-mingw32-objdump]
+    scripts/package-release.py macos-arm64 VERSION LIBRARY            OUT [--macos-max 11.0] [--otool otool]
     scripts/package-release.py bundle      VERSION BUNDLE_JSON        OUT
 
 linux-x64   dbspec-VERSION-linux-x64.tar.gz: libdbspec.so; fails if it needs a glibc symbol newer than --glibc-max.
 windows-x64 dbspec-VERSION-windows-x64.zip: dbspec.dll, libdbspec.dll.a; fails if the DLL imports a MinGW or Visual
             C++ runtime DLL (only Windows system DLLs may be imported).
+macos-arm64 dbspec-VERSION-macos-arm64.tar.gz: libdbspec.dylib; fails if it needs a macOS newer than --macos-max, loads
+            anything but system libraries, or its install name is not @rpath/libdbspec.dylib.
 bundle      db-specs-VERSION.zip: db-specs.json and database-specs' LICENSE; fails if the bundle has `verification`.
 
 The library archives also hold include/dbspec.h and LICENSE; every archive holds BUILD-INFO.txt. Python standard
@@ -97,6 +100,29 @@ def check_imports(dll: Path, objdump: str) -> list[str]:
     return names
 
 
+MACOS_INSTALL_NAME = "@rpath/libdbspec.dylib"
+
+
+def check_macos(library: Path, maximum: str, otool: str) -> tuple[str, list[str]]:
+    """The oldest macOS the library runs on and the libraries it loads."""
+    if "ARM64" not in run(otool, "-hv", str(library)):
+        sys.exit(f"{library} is not an arm64 library")
+    minos = re.search(r"LC_BUILD_VERSION.*?minos ([0-9.]+)", run(otool, "-l", str(library)), re.S)
+    if not minos:
+        sys.exit(f"{library}: no minimum macOS version found; is this a macOS build?")
+    need = minos.group(1)
+    if [int(p) for p in need.split(".")] > [int(p) for p in maximum.split(".")]:
+        sys.exit(f"{library} needs macOS {need}, more than {maximum}: set MACOSX_DEPLOYMENT_TARGET")
+    name = run(otool, "-D", str(library)).splitlines()[-1].strip()
+    if name != MACOS_INSTALL_NAME:
+        sys.exit(f"{library} has the install name {name}, not {MACOS_INSTALL_NAME}")
+    loads = [m for m in re.findall(r"^\s+(\S+) \(compatibility", run(otool, "-L", str(library)), re.M) if m != name]
+    bad = [m for m in loads if not m.startswith(("/usr/lib/", "/System/Library/"))]
+    if bad or not loads:
+        sys.exit(f"{library} loads {', '.join(bad) or 'nothing'}: only system libraries are expected")
+    return need, loads
+
+
 def add_file(files: dict[str, bytes], name: str, path: Path) -> None:
     files[name] = path.read_bytes()
 
@@ -107,7 +133,7 @@ def write_tar_gz(out: Path, prefix: str, files: dict[str, bytes]) -> None:
             info = tarfile.TarInfo(f"{prefix}/{name}")
             info.size = len(data)
             info.mtime = int(time.time())
-            info.mode = 0o755 if name.endswith(".so") else 0o644
+            info.mode = 0o755 if name.endswith((".so", ".dylib")) else 0o644
             tar.addfile(info, io.BytesIO(data))
 
 
@@ -119,11 +145,13 @@ def write_zip(out: Path, prefix: str, files: dict[str, bytes]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("kind", choices=["linux-x64", "windows-x64", "bundle"])
+    parser.add_argument("kind", choices=["linux-x64", "windows-x64", "macos-arm64", "bundle"])
     parser.add_argument("version")
     parser.add_argument("inputs", nargs="+", help="the files to package, then the output directory")
     parser.add_argument("--glibc-max", default="2.28")
     parser.add_argument("--objdump")
+    parser.add_argument("--macos-max", default="11.0")
+    parser.add_argument("--otool", default="otool")
     args = parser.parse_args()
     *inputs, out_dir = [Path(p) for p in args.inputs]
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -148,6 +176,13 @@ def main() -> None:
         info = {**rust_info("x86_64-pc-windows-gnu"), "imports": ", ".join(imports),
                 "SHA-256 dbspec.dll": sha256(dll)}
         name = f"dbspec-{args.version}-windows-x64.zip"
+    elif args.kind == "macos-arm64":
+        (library,) = inputs
+        need, loads = check_macos(library, args.macos_max, args.otool)
+        add_file(files, "libdbspec.dylib", library)
+        info = {**rust_info("aarch64-apple-darwin"), "macOS required": need, "loads": ", ".join(loads),
+                "SHA-256 libdbspec.dylib": sha256(library)}
+        name = f"dbspec-{args.version}-macos-arm64.tar.gz"
     else:
         (bundle,) = inputs
         data = json.loads(bundle.read_text(encoding="utf-8"))

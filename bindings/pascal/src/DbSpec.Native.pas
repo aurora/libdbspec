@@ -801,6 +801,10 @@ begin
     Exit;
   end;
   Add(ExtractFilePath(ParamStr(0)) + DBSPEC_DEFAULT_LIBRARY);
+{$IFDEF DBSPEC_MACOS}
+  // an application bundle: the program is in Contents/MacOS, its libraries in Contents/Frameworks
+  Add(ExtractFilePath(ParamStr(0)) + '../Frameworks/' + DBSPEC_DEFAULT_LIBRARY);
+{$ENDIF}
   Add(DBSPEC_DEFAULT_LIBRARY);
 end;
 
