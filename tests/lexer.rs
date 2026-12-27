@@ -5,7 +5,7 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use dbspec::{Specs, Version};
+use dbspec::{Specs, SplitOptions, Version};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -30,7 +30,7 @@ fn version(text: &str) -> Version {
 }
 
 /// The JSON forms without the text fields, canonical (sorted keys, compact), as the generator hashes them.
-fn digest(tokens_json: &str, split_json: &str) -> String {
+fn digest(tokens_json: &str, split_json: &str, whole_json: &str) -> String {
     let strip = |json: &str| -> Value {
         let items: Vec<Value> = serde_json::from_str(json).unwrap();
         Value::Array(
@@ -46,6 +46,7 @@ fn digest(tokens_json: &str, split_json: &str) -> String {
     let mut answer = Map::new();
     answer.insert("tokens".into(), strip(tokens_json));
     answer.insert("units".into(), strip(split_json));
+    answer.insert("whole".into(), strip(whole_json));
     let canonical = Value::Object(answer).to_string();
     let hash = Sha256::digest(canonical.as_bytes());
     hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
@@ -59,6 +60,10 @@ fn tokens_and_units_match_the_reference() {
         serde_json::from_slice(&std::fs::read(path).expect("fixture")).expect("fixture JSON");
     let mut failures = Vec::new();
     let mut cases = 0;
+    let whole = SplitOptions {
+        whole_executable_comments: true,
+        ..SplitOptions::default()
+    };
     for variant in &fixture.variants {
         let mut profile = specs
             .profile(&variant.engine, version(&variant.version))
@@ -72,6 +77,7 @@ fn tokens_and_units_match_the_reference() {
             let got = digest(
                 &profile.tokens_json(sql).unwrap(),
                 &profile.split_json(sql).unwrap(),
+                &profile.split_json_with(sql, whole).unwrap(),
             );
             if &got != expected {
                 let settings: String = variant

@@ -22,7 +22,7 @@ use crate::version::{Range, Version, parse_components};
 /// `format_version`s of the bundle this library implements (database-specs `BUNDLE-FORMAT.md`).
 ///
 /// Not 4: its error lists have another layout than the one read here (changed in 5; 3 has none).
-pub const SUPPORTED_FORMAT_VERSIONS: &[u64] = &[3, 5, 6, 7, 8, 9];
+pub const SUPPORTED_FORMAT_VERSIONS: &[u64] = &[3, 5, 6, 7, 8, 9, 10];
 
 /// The loaded bundle. Immutable after loading; `Send + Sync`, so one instance can serve every thread.
 #[derive(Debug)]

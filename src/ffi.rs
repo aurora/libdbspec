@@ -19,7 +19,7 @@ use crate::detect::DetectionQuery;
 use crate::error::{DbspecStatus, Error, Result};
 use crate::forms::ParamSlot;
 use crate::highlight::{ClassifiedToken, TokenClass};
-use crate::lexer::{Token, TokenKind, Unit, UnitKind, unit_at};
+use crate::lexer::{SplitOptions, Token, TokenKind, Unit, UnitKind, unit_at};
 use crate::operation::{Method, OperationImpl};
 use crate::profile::{KeywordStatus, Profile, Support};
 use crate::query::{Cell, PlaceholderStyle, QueryVariant};
@@ -31,7 +31,12 @@ use crate::version::Version;
 /// Major version of the C ABI. Changes only when the ABI breaks; `0` while the ABI is not stable yet.
 pub const DBSPEC_ABI_VERSION_MAJOR: u32 = 0;
 /// Minor version of the C ABI. Grows when functions are added within one major version.
-pub const DBSPEC_ABI_VERSION_MINOR: u32 = 10;
+pub const DBSPEC_ABI_VERSION_MINOR: u32 = 11;
+
+/// Flag of `dbspec_profile_split_with`: no terminator inside an open executable comment ends a unit, so
+/// `/*!50003 CREATE PROCEDURE ... END */` is one unit, which the server accepts. Without it the comment is cut at every
+/// terminator, as the vendors' command-line clients do. Since ABI 0.11.
+pub const DBSPEC_SPLIT_WHOLE_EXECUTABLE_COMMENTS: u32 = 1;
 
 /// A loaded bundle. Immutable; one handle may be used from several threads at the same time.
 pub struct DbspecSpecs {
@@ -1164,6 +1169,46 @@ pub unsafe extern "C" fn dbspec_profile_split_from(
         // SAFETY: forwarded caller contract.
         let terminator = unsafe { terminator_arg(terminator) }?;
         let units = profile.profile()?.split_from(sql, terminator)?;
+        *out = Box::into_raw(Box::new(DbspecUnitList::new(units)?));
+        Ok(())
+    })
+}
+
+/// `dbspec_profile_split_from` with options: `flags` is 0 or `DBSPEC_SPLIT_*` values combined with `|`; an unknown
+/// flag is `DBSPEC_STATUS_INVALID_ARGUMENT`. Since ABI 0.11.
+///
+/// # Safety
+/// As `dbspec_profile_split_from`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dbspec_profile_split_with(
+    profile: *const DbspecProfile,
+    sql: *const c_char,
+    len: usize,
+    terminator: *const c_char,
+    flags: u32,
+    out: *mut *mut DbspecUnitList,
+) -> DbspecStatus {
+    guard(|| {
+        // SAFETY: forwarded caller contract.
+        let out = unsafe { out_arg(out, "out") }?;
+        *out = std::ptr::null_mut();
+        // SAFETY: forwarded caller contract.
+        let profile = unsafe { profile_arg(profile) }?;
+        // SAFETY: forwarded caller contract.
+        let sql = unsafe { input_arg(sql, len) }?;
+        // SAFETY: forwarded caller contract.
+        let terminator = unsafe { terminator_arg(terminator) }?;
+        let unknown = flags & !DBSPEC_SPLIT_WHOLE_EXECUTABLE_COMMENTS;
+        if unknown != 0 {
+            return Err(Error::InvalidArgument(format!(
+                "unknown split flags {unknown:#x}"
+            )));
+        }
+        let options = SplitOptions {
+            terminator,
+            whole_executable_comments: flags & DBSPEC_SPLIT_WHOLE_EXECUTABLE_COMMENTS != 0,
+        };
+        let units = profile.profile()?.split_with(sql, options)?;
         *out = Box::into_raw(Box::new(DbspecUnitList::new(units)?));
         Ok(())
     })

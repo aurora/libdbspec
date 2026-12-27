@@ -10,7 +10,8 @@ use std::process::ExitCode;
 use std::{env, fs};
 
 use dbspec::{
-    DetectionQuery, Error, KeywordStatus, Profile, ServerError, Specs, UnitKind, Version,
+    DetectionQuery, Error, KeywordStatus, Profile, ServerError, Specs, SplitOptions, UnitKind,
+    Version,
 };
 use serde_json::{Value, json};
 
@@ -24,7 +25,8 @@ commands:
   capability ID               a capability's status for a server, with notes (-e, -v)
   keywords [WORD]             the keyword list for a server, or what WORD is (-e, -v)
   tokens                      the tokens of --sql / --file (-e, -v, --setting)
-  split                       the statements (or batches) of --sql / --file a client sends (-e, -v, --setting)
+  split                       the statements (or batches) of --sql / --file a client sends (-e, -v, --setting);
+                              --param whole_executable_comments=true: do not cut inside /*! ... */
   statement                   the class and facts of every statement of --sql / --file (rows, writes, transaction)
   errors                      a server error, given with --param code=, message=, position=, line=, severity=: its
                               class and name; with --sql / --file: where in that statement it is
@@ -813,11 +815,23 @@ fn highlight(specs: &Specs, args: &Args) -> Run<()> {
 fn split(specs: &Specs, args: &Args) -> Run<()> {
     let profile = profile(specs, args)?;
     let sql = input(args)?;
+    let mut options = SplitOptions::default();
+    for (name, value) in params(args) {
+        match (name, value) {
+            ("whole_executable_comments", "true") => options.whole_executable_comments = true,
+            ("whole_executable_comments", "false") => options.whole_executable_comments = false,
+            _ => {
+                return Err(Fail::Input(format!(
+                    "split takes --param whole_executable_comments=true or false, got {name}={value}"
+                )));
+            }
+        }
+    }
     if args.json {
-        print_json(&parse_json(&profile.split_json(&sql)?));
+        print_json(&parse_json(&profile.split_json_with(&sql, options)?));
         return Ok(());
     }
-    for u in profile.split(&sql)? {
+    for u in profile.split_with(&sql, options)? {
         let repeat = u.repeat.map(|n| format!(" (x{n})")).unwrap_or_default();
         println!("-- {} {}-{}{repeat}", u.kind.as_str(), u.start, u.end);
         println!("{}", &sql[u.start..u.end]);

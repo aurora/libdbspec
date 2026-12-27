@@ -19,7 +19,7 @@ uses
 const
   { The ABI version this unit was written against (DBSPEC_ABI_VERSION_MAJOR / _MINOR in the header). }
   DBSPEC_ABI_VERSION_MAJOR = 0;
-  DBSPEC_ABI_VERSION_MINOR = 10;
+  DBSPEC_ABI_VERSION_MINOR = 11;
 
   { Default file name of the library. Override with DbSpecLibraryName or the DBSPEC_LIBRARY environment
     variable. }
@@ -46,6 +46,9 @@ const
   DBSPEC_STATUS_INTERNAL = 99;
   { Not a library status: EDbSpecLibraryError (loading failed). }
   DBSPEC_STATUS_LIBRARY = -1;
+
+  { Flags of dbspec_profile_split_with }
+  DBSPEC_SPLIT_WHOLE_EXECUTABLE_COMMENTS = 1;
 
   { DbspecSupport }
   DBSPEC_SUPPORT_UNKNOWN = 0;
@@ -462,6 +465,8 @@ var
     out_: PPAnsiChar): DbspecStatus; cdecl;
   dbspec_profile_split_from: function(profile: PDbspecProfile; sql: PAnsiChar; len: dbspec_size_t;
     terminator: PAnsiChar; out_: PPDbspecUnitList): DbspecStatus; cdecl;
+  dbspec_profile_split_with: function(profile: PDbspecProfile; sql: PAnsiChar; len: dbspec_size_t;
+    terminator: PAnsiChar; flags: Cardinal; out_: PPDbspecUnitList): DbspecStatus; cdecl;
   dbspec_unit_list_info: function(list: PDbspecUnitList; index: dbspec_size_t;
     out_: PDbspecUnitInfo): DbspecStatus; cdecl;
   dbspec_unit_list_changed_setting: function(list: PDbspecUnitList; index: dbspec_size_t; k: dbspec_size_t;
@@ -698,6 +703,7 @@ begin
   Add('dbspec_profile_tokens_json', @@dbspec_profile_tokens_json);
   Add('dbspec_profile_split_json', @@dbspec_profile_split_json);
   Add('dbspec_profile_split_from', @@dbspec_profile_split_from);
+  Add('dbspec_profile_split_with', @@dbspec_profile_split_with);
   Add('dbspec_unit_list_info', @@dbspec_unit_list_info);
   Add('dbspec_unit_list_changed_setting', @@dbspec_unit_list_changed_setting);
   Add('dbspec_unit_list_find', @@dbspec_unit_list_find);

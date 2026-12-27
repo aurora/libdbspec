@@ -123,6 +123,8 @@ pub(crate) struct Comment {
     pub(crate) nestable: bool,
     /// `(min, max)` digits of an executable comment's version.
     pub(crate) version_digits: Option<(usize, usize)>,
+    /// `version_excluded`: with a version in this range the comment is a plain one on every server.
+    pub(crate) version_excluded: Option<Range>,
 }
 
 /// A number, parameter or variable pattern (anchored).
@@ -230,6 +232,9 @@ pub(crate) struct Lexical {
     pub(crate) id: String,
     /// Anchored.
     pub(crate) word: Option<Regex>,
+    /// `identifiers.digit_names_after`: directly after this character behind a word, a word is a name also where a
+    /// number matches.
+    pub(crate) digit_names_after: Option<String>,
     pub(crate) identifiers: Vec<Quote>,
     /// `identifiers.preferred_quote`: the `open` of the quote a client writes.
     pub(crate) preferred_quote: Option<String>,
@@ -303,6 +308,13 @@ struct CommentDoc {
     #[serde(default)]
     nestable: bool,
     version_digits: Option<DigitsDoc>,
+    version_excluded: Option<ExcludedDoc>,
+}
+
+#[derive(Deserialize)]
+struct ExcludedDoc {
+    since: String,
+    until: String,
 }
 
 #[derive(Deserialize)]
@@ -325,6 +337,7 @@ struct PatternDoc {
 struct IdentifiersDoc {
     quotes: Vec<QuoteDoc>,
     word_pattern: Option<String>,
+    digit_names_after: Option<String>,
     preferred_quote: Option<String>,
 }
 
@@ -732,6 +745,10 @@ impl Lexical {
                     requires_trailing_whitespace: c.requires_trailing_whitespace,
                     nestable: c.nestable,
                     version_digits: c.version_digits.map(|d| (d.min, d.max)),
+                    version_excluded: c
+                        .version_excluded
+                        .map(|x| Range::parse(Some(&x.since), Some(&x.until), &field))
+                        .transpose()?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -792,6 +809,11 @@ impl Lexical {
         Ok(Lexical {
             id: id.to_owned(),
             preferred_quote: doc.identifiers.preferred_quote.clone(),
+            digit_names_after: doc
+                .identifiers
+                .digit_names_after
+                .clone()
+                .filter(|c| !c.is_empty()),
             word: doc
                 .identifiers
                 .word_pattern

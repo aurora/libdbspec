@@ -4,7 +4,8 @@
 Corpus: every syntax example (for each engine it names; not the embedded languages) and every split test script.
 Variants per engine: the oldest and newest version with a keyword list (the tested range), every version where a
 lexical entry starts or ends, and the newest version with each session setting the lexical spec refers to. For each
-SQL text and variant the fixture keeps a hash of `dbspecs show tokens` and `show split` (without the text fields);
+SQL text and variant the fixture keeps a hash of `dbspecs show tokens` and `show split`, without and with
+whole_executable_comments (without the text fields);
 tests/lexer.rs computes the same hash from the library.
 
 Usage: scripts/update-lexer-fixtures.py [path to a database-specs checkout] (default: ../database-specs).
@@ -34,7 +35,8 @@ except ImportError:
 def digest(sql: str, lexer) -> str:
     strip = lambda d: {k: v for k, v in d.items() if k != "text"}  # noqa: E731
     answer = {"tokens": [strip(t.to_json(sql)) for t in lexer.tokens(sql)],
-              "units": [strip(u.to_json(sql)) for u in split(lexer, sql)]}
+              "units": [strip(u.to_json(sql)) for u in split(lexer, sql)],
+              "whole": [strip(u.to_json(sql)) for u in split(lexer, sql, whole_executable_comments=True)]}
     canonical = json.dumps(answer, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
@@ -94,7 +96,7 @@ dirty = subprocess.run(["git", "-C", str(specs_dir), "status", "--porcelain", "t
 out = root / "tests" / "fixtures" / "lexer.json"
 sql_list = sorted(sql_index, key=sql_index.get)
 body = {"source": f"database-specs {commit or '?'}{' (modified)' if dirty else ''} dbspecs show tokens / split",
-        "hash": "sha256 of the canonical JSON {tokens, units} without text fields, first 16 hex digits",
+        "hash": "sha256 of the canonical JSON {tokens, units, whole} without text fields, first 16 hex digits",
         "sql": sql_list, "variants": variants}
 out.write_text(json.dumps(body, ensure_ascii=False, separators=(",", ":")) + "\n")
 print(f"{len(sql_list)} texts, {len(variants)} variants, {sum(len(v['hashes']) for v in variants)} cases -> "

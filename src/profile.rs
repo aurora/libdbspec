@@ -13,7 +13,7 @@ use crate::catalog::Catalog;
 use crate::completion::CompletionRules;
 use crate::error::{Error, Result};
 use crate::highlight::{self, ClassifiedToken, HighlightRules};
-use crate::lexer::{Lexer, Token, Unit};
+use crate::lexer::{Lexer, SplitOptions, Token, Unit};
 use crate::lexical::Lexical;
 use crate::specs::{KeywordList, Specs};
 use crate::version::Version;
@@ -192,7 +192,18 @@ impl<'s> Profile<'s> {
     /// `split` with the terminator in effect at the start of `sql` (a unit's `terminator`, ADR-0005); `None` or
     /// empty: the dialect's.
     pub fn split_from(&self, sql: &str, terminator: Option<&str>) -> Result<Vec<Unit>> {
-        Ok(self.lexer()?.split(sql, terminator))
+        self.split_with(
+            sql,
+            SplitOptions {
+                terminator,
+                ..SplitOptions::default()
+            },
+        )
+    }
+
+    /// `split` with options (database-specs README, "Splitting").
+    pub fn split_with(&self, sql: &str, options: SplitOptions<'_>) -> Result<Vec<Unit>> {
+        Ok(self.lexer()?.split(sql, options))
     }
 
     /// The tokens as JSON, like `dbspecs show tokens --json` (its `tokens` array): `[{"kind", "start", "end",
@@ -209,7 +220,16 @@ impl<'s> Profile<'s> {
     /// The units as JSON, like `dbspecs show split --json` (its `units` array): `[{"kind", "start", "end",
     /// "text", "repeat"?, "complete"?: false, "changes_setting"?: [setting]}]`.
     pub fn split_json(&self, sql: &str) -> Result<String> {
-        let units: Vec<Value> = self.split(sql)?.iter().map(|u| unit_json(sql, u)).collect();
+        self.split_json_with(sql, SplitOptions::default())
+    }
+
+    /// `split_json` with options.
+    pub fn split_json_with(&self, sql: &str, options: SplitOptions<'_>) -> Result<String> {
+        let units: Vec<Value> = self
+            .split_with(sql, options)?
+            .iter()
+            .map(|u| unit_json(sql, u))
+            .collect();
         Ok(Value::Array(units).to_string())
     }
 

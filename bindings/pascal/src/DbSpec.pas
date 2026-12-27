@@ -58,10 +58,12 @@ type
     function Tokens(const Sql: string): TDbTokenArray;
     { The units to send. Terminator: the one in effect at the start of Sql (a unit's Terminator, to split again
       from that unit's start); '' for the dialect's. }
-    function Split(const Sql: string; const Terminator: string = ''): TDbUnitArray;
-    { The index of the last unit of Split(Sql) that starts at or before Index (0-based, in the string's unit): the
-      statement under the cursor; -1 before the first unit. }
-    function UnitAt(const Sql: string; Index: NativeUInt; const Terminator: string = ''): Integer;
+    function Split(const Sql: string; const Terminator: string = '';
+      Options: TDbSplitOptions = []): TDbUnitArray;
+    { The index of the last unit of Split (with the same Terminator and Options) that starts at or before
+      Index (0-based, in the string's unit): the statement under the cursor; -1 before the first unit. }
+    function UnitAt(const Sql: string; Index: NativeUInt; const Terminator: string = '';
+      Options: TDbSplitOptions = []): Integer;
     { Every token but whitespace with its class for highlighting, the dialect's context rules applied. An editor
       classifies again from the start of the unit a change is in, with that unit's Terminator (ADR-0005). }
     function Highlight(const Sql: string; const Terminator: string = ''): TDbClassifiedTokenArray;
@@ -545,7 +547,14 @@ begin
   end;
 end;
 
-function TDbProfile.Split(const Sql: string; const Terminator: string): TDbUnitArray;
+function SplitFlags(Options: TDbSplitOptions): Cardinal;
+begin
+  Result := 0;
+  if soWholeExecutableComments in Options then
+    Result := Result or DBSPEC_SPLIT_WHOLE_EXECUTABLE_COMMENTS;
+end;
+
+function TDbProfile.Split(const Sql: string; const Terminator: string; Options: TDbSplitOptions): TDbUnitArray;
 var
   U, Term: UTF8String;
   List: PDbspecUnitList;
@@ -559,7 +568,7 @@ begin
   U := ToUtf8(Sql);
   Term := ToUtf8(Terminator);
   InitIndexer(X, U);
-  Check(dbspec_profile_split_from(FHandle, SqlPtr(U), Length(U), TerminatorPtr(Term), @List));
+  Check(dbspec_profile_split_with(FHandle, SqlPtr(U), Length(U), TerminatorPtr(Term), SplitFlags(Options), @List));
   try
     N := dbspec_unit_list_len(List);
     SetLength(Result, N);
@@ -592,7 +601,8 @@ begin
   end;
 end;
 
-function TDbProfile.UnitAt(const Sql: string; Index: NativeUInt; const Terminator: string): Integer;
+function TDbProfile.UnitAt(const Sql: string; Index: NativeUInt; const Terminator: string;
+  Options: TDbSplitOptions): Integer;
 var
   U, Term: UTF8String;
   List: PDbspecUnitList;
@@ -601,7 +611,7 @@ var
 begin
   U := ToUtf8(Sql);
   Term := ToUtf8(Terminator);
-  Check(dbspec_profile_split_from(FHandle, SqlPtr(U), Length(U), TerminatorPtr(Term), @List));
+  Check(dbspec_profile_split_with(FHandle, SqlPtr(U), Length(U), TerminatorPtr(Term), SplitFlags(Options), @List));
   try
     // the byte offset of the first Index string units
     Status := dbspec_unit_list_find(List, Length(ToUtf8(Copy(Sql, 1, Index))), @Found);

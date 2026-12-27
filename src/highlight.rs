@@ -107,6 +107,8 @@ type Seq = Vec<String>;
 pub(crate) struct HighlightRules {
     pub(crate) qualifier: Option<String>,
     qualifier_reserved: bool,
+    /// A variable directly after a name is the host of an account name (`user@localhost`).
+    hosts: bool,
     call: Option<String>,
     no_calls_in: Vec<Seq>,
     name_lists: bool,
@@ -116,8 +118,22 @@ pub(crate) struct HighlightRules {
     type_after: Vec<TypeAfter>,
     types_in_calls: Vec<TypesInCall>,
     column_lists: Vec<Seq>,
+    parameter_lists: Vec<Seq>,
     definition_after: Vec<DefinitionAfter>,
     not_columns: HashSet<String>,
+    operand_names: Option<OperandNames>,
+}
+
+/// `operand_names`: a non-reserved word between two tokens that leave only an operand there is a name.
+#[derive(Debug)]
+struct OperandNames {
+    /// What the statement starts with.
+    within: Vec<Seq>,
+    /// Words and literal tokens (upper case), `$OPERATOR`, `$END`.
+    before: HashSet<String>,
+    after: HashSet<String>,
+    unless_after: Vec<Seq>,
+    not: HashSet<String>,
 }
 
 #[derive(Debug)]
@@ -414,9 +430,26 @@ impl HighlightRules {
                 })
             })
             .collect::<Result<_>>()?;
+        let operand_names = h
+            .get("operand_names")
+            .map(|v| {
+                let field = at("operand_names");
+                let m = v
+                    .as_object()
+                    .ok_or_else(|| Error::Parse(format!("{field}: not an object")))?;
+                Ok::<_, Error>(OperandNames {
+                    within: seqs(m.get("in"), &field)?,
+                    before: upper_set(m.get("before"), &field)?,
+                    after: upper_set(m.get("after"), &field)?,
+                    unless_after: seqs(m.get("unless_after"), &field)?,
+                    not: upper_set(m.get("not"), &field)?,
+                })
+            })
+            .transpose()?;
         Ok(HighlightRules {
             qualifier: text(h.get("qualifier"), &at("qualifier"))?,
             qualifier_reserved: flag(h.get("qualifier_reserved")),
+            hosts: flag(h.get("hosts")),
             call: text(h.get("call"), &at("call"))?,
             no_calls_in: seqs(h.get("no_calls_in"), &at("no_calls_in"))?,
             name_lists: flag(h.get("name_lists")),
@@ -426,8 +459,10 @@ impl HighlightRules {
             type_after,
             types_in_calls,
             column_lists: seqs(h.get("column_lists"), &at("column_lists"))?,
+            parameter_lists: seqs(h.get("parameter_lists"), &at("parameter_lists"))?,
             definition_after,
             not_columns: upper_set(h.get("not_columns"), &at("not_columns"))?,
+            operand_names,
         })
     }
 }
@@ -734,6 +769,97 @@ impl Context<'_, '_> {
         }
     }
 
+    /// A column definition at each item of the list whose parenthesis opens at `q`.
+    fn definitions(&mut self, q: usize) {
+        let (mut depth, mut item_start) = (0i64, q + 1);
+        for r in q..self.st.len() {
+            match self.st.punct(r) {
+                Some("(") => depth += 1,
+                Some(")") => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                Some(",") if depth == 1 => item_start = r + 1,
+                _ => {}
+            }
+            if r == item_start && depth == 1 {
+                self.definition(r);
+            }
+        }
+    }
+
+    /// `hosts`: `user@localhost` is lexed as a word and a variable, but no variable directly follows a name. The
+    /// first word of a statement is no account (`DO@a := 1`).
+    fn hosts(&mut self) {
+        for p in 2..self.st.len() {
+            let (it, prev) = (*self.st.item(p), *self.st.item(p - 1));
+            if it.kind == TokenKind::Variable
+                && !self.st.text(p).starts_with("@@")
+                && prev.end == it.start
+                && matches!(
+                    prev.kind,
+                    TokenKind::Word | TokenKind::Identifier | TokenKind::String
+                )
+                && prev.class != TokenClass::KeywordReserved
+            {
+                let k = self.st.idx[p];
+                self.st.items[k].class = TokenClass::Identifier;
+                self.fixed.insert(p);
+                self.set_class(p - 1, TokenClass::Identifier, false);
+            }
+        }
+    }
+
+    /// `operand_names`: `SELECT id, name FROM t WHERE value > 1`.
+    fn operand_names(&mut self, op: &OperandNames) {
+        let n = self.st.len();
+        if !op
+            .within
+            .iter()
+            .any(|s| self.st.matches(0, s, None).is_some())
+        {
+            return;
+        }
+        // A word that is a name itself (`t.set`, a column called `end`) is no context for its neighbour.
+        let named: Vec<bool> = (0..n)
+            .map(|p| {
+                self.st.word(p)
+                    && !matches!(
+                        self.st.item(p).class,
+                        TokenClass::KeywordReserved | TokenClass::KeywordNonreserved
+                    )
+            })
+            .collect();
+        let listed = |st: &Statement<'_>, p: usize, words: &HashSet<String>| {
+            if p == n {
+                return words.contains("$END");
+            }
+            if st.item(p).class == TokenClass::Operator {
+                return words.contains("$OPERATOR");
+            }
+            matches!(st.kind(p), TokenKind::Word | TokenKind::Punctuation)
+                && !named[p]
+                && words.contains(&st.text(p).to_uppercase())
+        };
+        for p in 1..n {
+            let st = &self.st;
+            if st.item(p).class == TokenClass::KeywordNonreserved
+                && !self.fixed.contains(&p)
+                && !st.up_in(p, &op.not)
+                && listed(st, p - 1, &op.before)
+                && listed(st, p + 1, &op.after)
+                && !op
+                    .unless_after
+                    .iter()
+                    .any(|s| p >= s.len() && st.matches(p - s.len(), s, None) == Some(p))
+            {
+                self.set_class(p, TokenClass::Identifier, false);
+            }
+        }
+    }
+
     fn operand_before(&self, p: usize, grammar_words: &HashSet<String>) -> bool {
         if p == 0 {
             return false;
@@ -832,22 +958,19 @@ impl Context<'_, '_> {
                 if q >= n || self.st.text(q) != "(" {
                     continue;
                 }
-                let (mut depth, mut item_start) = (0i64, q + 1);
-                for r in q..n {
-                    match self.st.punct(r) {
-                        Some("(") => depth += 1,
-                        Some(")") => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        Some(",") if depth == 1 => item_start = r + 1,
-                        _ => {}
-                    }
-                    if r == item_start && depth == 1 {
-                        self.definition(r);
-                    }
+                self.definitions(q);
+            }
+        }
+        for prefix in &rules.parameter_lists {
+            for p in 0..n {
+                let Some(q) = self.st.matches(p, prefix, None) else {
+                    continue;
+                };
+                let q = self.st.skip(q, &rules.name_skip);
+                // An optional name, left to the other rules.
+                let q = self.st.name_end(q).unwrap_or(q);
+                if self.st.text_is(q, "(") {
+                    self.definitions(q);
                 }
             }
         }
@@ -925,6 +1048,9 @@ impl Context<'_, '_> {
                 }
             }
         }
+        if rules.hosts {
+            self.hosts();
+        }
         // 4. calls
         if rules.call.is_some() {
             let no_calls = rules
@@ -964,6 +1090,10 @@ impl Context<'_, '_> {
                 }
                 self.set_class(p, TokenClass::Function, false);
             }
+        }
+        // 5. a non-reserved word where only an operand fits
+        if let Some(op) = &rules.operand_names {
+            self.operand_names(op);
         }
     }
 }

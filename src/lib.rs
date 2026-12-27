@@ -32,7 +32,7 @@ pub use detect::{Detected, DetectionQuery};
 pub use error::{DbspecStatus, Error, Result};
 pub use forms::ParamSlot;
 pub use highlight::{ClassifiedToken, TokenClass};
-pub use lexer::{Token, TokenKind, Unit, UnitKind, unit_at};
+pub use lexer::{SplitOptions, Token, TokenKind, Unit, UnitKind, unit_at};
 pub use operation::{Method, OperationImpl, OperationParameter, ResultColumnRef};
 pub use profile::{CapabilityStatus, KeywordStatus, Keywords, Profile, Support};
 pub use query::{

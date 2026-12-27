@@ -15,7 +15,12 @@
 #define DBSPEC_ABI_VERSION_MAJOR 0
 
 // Minor version of the C ABI. Grows when functions are added within one major version.
-#define DBSPEC_ABI_VERSION_MINOR 10
+#define DBSPEC_ABI_VERSION_MINOR 11
+
+// Flag of `dbspec_profile_split_with`: no terminator inside an open executable comment ends a unit, so
+// `/*!50003 CREATE PROCEDURE ... END */` is one unit, which the server accepts. Without it the comment is cut at every
+// terminator, as the vendors' command-line clients do. Since ABI 0.11.
+#define DBSPEC_SPLIT_WHOLE_EXECUTABLE_COMMENTS 1
 
 // Slot of a completion: a column.
 #define DBSPEC_SLOT_COLUMN 1
@@ -996,6 +1001,18 @@ DbspecStatus dbspec_profile_split_from(const struct DbspecProfile *profile,
                                        const char *sql,
                                        size_t len,
                                        const char *terminator,
+                                       struct DbspecUnitList **out);
+
+// `dbspec_profile_split_from` with options: `flags` is 0 or `DBSPEC_SPLIT_*` values combined with `|`; an unknown
+// flag is `DBSPEC_STATUS_INVALID_ARGUMENT`. Since ABI 0.11.
+//
+// # Safety
+// As `dbspec_profile_split_from`.
+DbspecStatus dbspec_profile_split_with(const struct DbspecProfile *profile,
+                                       const char *sql,
+                                       size_t len,
+                                       const char *terminator,
+                                       uint32_t flags,
                                        struct DbspecUnitList **out);
 
 // More about unit number `index`, written to `*out`.

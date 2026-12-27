@@ -24,6 +24,7 @@ type
     procedure AnswersCapabilitiesAndKeywords;
     procedure ProfileOutlivesTheSpecs;
     procedure SplitsADelimiterScript;
+    procedure KeepsExecutableCommentsWhole;
     procedure ClientCommandsAreUnitsOfTheirOwn;
     procedure UnitsCarryTerminatorSettingsAndCompleteness;
     procedure HighlightsWithContextRules;
@@ -131,6 +132,22 @@ begin
   AssertEquals('CALL p()', Units[1].Sql);
   AssertTrue(Units[1].Kind = ukStatement);
   AssertFalse(Units[1].HasRepeat);
+end;
+
+procedure TDbSpecTests.KeepsExecutableCommentsWhole;
+const
+  WRAPPED = '/*!50003 CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END */; SELECT 3;';
+var
+  Units: TDbUnitArray;
+begin
+  // dbspecs show split -e mariadb -v 11.4.5 [--param whole_executable_comments=true]
+  AssertEquals(4, Length(FMariaDb.Split(WRAPPED)));
+  Units := FMariaDb.Split(WRAPPED, '', [soWholeExecutableComments]);
+  AssertEquals(2, Length(Units));
+  AssertEquals('/*!50003 CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END */', Units[0].Sql);
+  AssertEquals('SELECT 3', Units[1].Sql);
+  AssertEquals(2, FMariaDb.UnitAt(WRAPPED, 58));
+  AssertEquals(0, FMariaDb.UnitAt(WRAPPED, 58, '', [soWholeExecutableComments]));
 end;
 
 procedure TDbSpecTests.ClientCommandsAreUnitsOfTheirOwn;

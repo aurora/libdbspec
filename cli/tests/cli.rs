@@ -108,6 +108,15 @@ fn tokens_and_split_match_the_library() {
 }
 
 #[test]
+fn split_keeps_executable_comments_whole_on_request() {
+    let sql = "/*!50003 CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END */; SELECT 3;";
+    let args = ["split", "-e", "mysql", "-v", "8.4", "--sql", sql];
+    let units = |extra: &[&str]| json(&[&args[..], extra].concat()).as_array().unwrap().len();
+    assert_eq!(units(&[]), 4);
+    assert_eq!(units(&["--param", "whole_executable_comments=true"]), 2);
+}
+
+#[test]
 fn capability_keywords_query_operation() {
     let specs = dbspec::Specs::from_path(bundle()).unwrap();
     let engine = specs.engine_ids()[0];

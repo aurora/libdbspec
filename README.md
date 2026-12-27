@@ -124,6 +124,10 @@ it, read the value back and split the rest with `dbspec_profile_with_setting`. T
 `dbspec_unit_list_info` (ABI 0.8): `complete`, the changed settings and the **terminator in effect at the unit's
 start**; `dbspec_unit_list_find` gives the unit under a cursor offset.
 
+An executable comment is cut at every terminator inside it, as the vendors' command-line clients do. With
+`DBSPEC_SPLIT_WHOLE_EXECUTABLE_COMMENTS` (`dbspec_profile_split_with`, ABI 0.11) it stays whole, which the server
+accepts: `/*!50003 CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END */` is one unit instead of three.
+
 **Highlighting** (ABI 0.8): `dbspec_profile_highlight` gives every token but whitespace a class (`DbspecTokenClass`,
 database-specs' names: `keyword.reserved`, `type`, `function`, `identifier`, `comment.executable`, ...), the dialect's
 context rules and the version's type and function lists applied; `dbspec_profile_highlight_json` is the format of

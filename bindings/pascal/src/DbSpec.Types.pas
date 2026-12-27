@@ -85,6 +85,11 @@ type
   end;
   TDbTokenArray = array of TDbToken;
 
+  { How to split. soWholeExecutableComments: a terminator inside an open executable comment ends no unit, so
+    /*!50003 CREATE PROCEDURE ... END */ is sent whole; without it the comment is cut, as the vendors' clients do. }
+  TDbSplitOption = (soWholeExecutableComments);
+  TDbSplitOptions = set of TDbSplitOption;
+
   { A unit to send: bytes StartByte..EndByte of the input (without the terminator), and those bytes as Sql. }
   TDbUnit = record
     Kind: TDbUnitKind;       // ukClientCommand: the client's own command (\G, source), never sent

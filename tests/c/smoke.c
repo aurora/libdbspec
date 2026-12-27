@@ -110,6 +110,19 @@ int main(int argc, char **argv) {
     CHECK(info.complete && info.changes_setting_count == 0 && strcmp(info.terminator, "$$") == 0);
     dbspec_unit_list_free(units);
 
+    /* An executable comment is cut at its terminators unless the caller asks for whole ones (ABI 0.11). */
+    static const char wrapped[] = "/*!50003 CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END */; SELECT 3;";
+    CHECK(dbspec_profile_split_with(profile, wrapped, strlen(wrapped), NULL, 0, &units) == DBSPEC_STATUS_OK);
+    CHECK(dbspec_unit_list_len(units) == 4);
+    dbspec_unit_list_free(units);
+    CHECK(dbspec_profile_split_with(profile, wrapped, strlen(wrapped), NULL, DBSPEC_SPLIT_WHOLE_EXECUTABLE_COMMENTS,
+                                    &units) == DBSPEC_STATUS_OK);
+    CHECK(dbspec_unit_list_len(units) == 2);
+    dbspec_unit_list_free(units);
+    CHECK(dbspec_profile_split_with(profile, wrapped, strlen(wrapped), NULL, 0x80, &units) ==
+          DBSPEC_STATUS_INVALID_ARGUMENT);
+    CHECK(units == NULL);
+
     /* Classes for highlighting, the context rules applied: count( is a function, t a name. */
     static const char select_count[] = "SELECT count(*) FROM t";
     DbspecHighlightList *classes = NULL;

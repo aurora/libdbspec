@@ -157,6 +157,16 @@ pub fn unit_at(units: &[Unit], offset: usize) -> Option<usize> {
     units.iter().rposition(|u| u.start <= offset)
 }
 
+/// How to split a script (`Profile::split_with`); the default is what the vendors' command-line clients do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SplitOptions<'a> {
+    /// The terminator in effect at the start (a unit's `terminator`, ADR-0005); `None` or empty: the dialect's.
+    pub terminator: Option<&'a str>,
+    /// No terminator inside an open executable comment ends a unit: `/*!50003 CREATE PROCEDURE ... END */` is sent
+    /// whole, which the server accepts. Without it the comment is cut at every terminator.
+    pub whole_executable_comments: bool,
+}
+
 fn is_space(c: char) -> bool {
     c.is_whitespace() // Unicode White_Space
 }
@@ -421,7 +431,8 @@ impl<'s> Lexer<'s> {
                         }
                     }
                 }
-                if version.is_none_or(|v| self.version >= v) {
+                let excluded = |v| c.version_excluded.as_ref().is_some_and(|r| r.contains(v));
+                if version.is_none_or(|v| self.version >= v && !excluded(v)) {
                     let mut tok = Token::new(TokenKind::ExecutableOpen, i, j).sub("executable");
                     tok.version = version;
                     return Some(tok);
@@ -448,6 +459,12 @@ impl<'s> Lexer<'s> {
             return Some(tok);
         }
         None
+    }
+
+    /// The word at `i`.
+    fn word(&self, sql: &str, i: usize) -> Option<Token<'s>> {
+        let m = self.lex.word.as_ref()?.find(&sql[i..])?;
+        (m.end() > 0).then(|| Token::new(TokenKind::Word, i, i + m.end()))
     }
 
     /// Numbers, variables, parameters, words: the longest match; on a tie in this order.
@@ -618,6 +635,8 @@ impl<'s> Lexer<'s> {
             batch_start: true,
         };
         let batch = self.lex.batch_separator.is_some();
+        // Where `digit_names_after` makes a name start, also where a number matches (`t.1b`, `t.1`).
+        let mut name_at: Option<usize> = None;
 
         while i < sql.len() {
             let ch = first_char(sql, i).expect("i < len");
@@ -729,7 +748,27 @@ impl<'s> Lexer<'s> {
                 i = after;
                 continue;
             }
-            let mut tok = self.candidate(sql, i).or_else(|| {
+            if let Some(dot) = self.lex.digit_names_after.as_deref()
+                && sql[i..].starts_with(dot)
+                && out
+                    .last()
+                    .is_some_and(|t| t.kind == TokenKind::Word && t.end == i)
+                && self.word(sql, i + dot.len()).is_some()
+            {
+                let end = i + dot.len();
+                state.emit(Token::new(TokenKind::Punctuation, i, end), &mut out);
+                i = end;
+                name_at = Some(i);
+                continue;
+            }
+            let candidate = |sql: &str| {
+                if name_at == Some(i) {
+                    self.word(sql, i)
+                } else {
+                    self.candidate(sql, i)
+                }
+            };
+            let mut tok = candidate(sql).or_else(|| {
                 let op = self
                     .lex
                     .operators
@@ -750,7 +789,7 @@ impl<'s> Lexer<'s> {
                     .then(|| sql[from..t.end].find(terminator.as_str()).map(|k| from + k))
                     .flatten();
                 let t = match cut {
-                    Some(cut) => self.candidate(&sql[..cut], i).unwrap_or_else(|| {
+                    Some(cut) => candidate(&sql[..cut]).unwrap_or_else(|| {
                         let kind = if t.kind == TokenKind::Operator {
                             TokenKind::Operator
                         } else {
@@ -781,9 +820,16 @@ impl<'s> Lexer<'s> {
     }
 
     /// The units a client sends: statements, or batches where the dialect has a batch separator.
-    pub(crate) fn split(&self, sql: &str, terminator: Option<&str>) -> Vec<Unit> {
-        let tokens = self.tokens(sql, terminator);
-        Splitter::new(self, sql, &tokens, self.initial_terminator(terminator)).run()
+    pub(crate) fn split(&self, sql: &str, options: SplitOptions<'_>) -> Vec<Unit> {
+        let tokens = self.tokens(sql, options.terminator);
+        let mut splitter = Splitter::new(
+            self,
+            sql,
+            &tokens,
+            self.initial_terminator(options.terminator),
+        );
+        splitter.whole_executable_comments = options.whole_executable_comments;
+        splitter.run()
     }
 }
 
@@ -803,6 +849,7 @@ struct Splitter<'a, 's> {
     version: Version,
     /// The terminator in effect at the start.
     terminator: String,
+    whole_executable_comments: bool,
 }
 
 impl<'a, 's> Splitter<'a, 's> {
@@ -829,6 +876,7 @@ impl<'a, 's> Splitter<'a, 's> {
             batches,
             version: lexer.version,
             terminator,
+            whole_executable_comments: false,
         }
     }
 
@@ -857,6 +905,7 @@ impl<'a, 's> Splitter<'a, 's> {
         let mut words: Vec<String> = Vec::new();
         let mut statement_start = true;
         let mut skip = 0usize;
+        let mut in_executable = false; // only tracked with whole_executable_comments
         let mut sig_pos = 0usize; // position in `sig` of the next significant token
         let mut terminator = self.terminator.clone(); // in effect now
         let mut unit_terminator = terminator.clone(); // in effect at the collected unit's start
@@ -923,10 +972,17 @@ impl<'a, 's> Splitter<'a, 's> {
                 statement_start = true;
                 continue;
             }
+            match t.kind {
+                TokenKind::ExecutableOpen => in_executable = self.whole_executable_comments,
+                TokenKind::ExecutableClose => in_executable = false,
+                _ => {}
+            }
             let boundary = match t.kind {
                 TokenKind::BatchSeparator => Some(t.count),
                 TokenKind::DelimiterCommand => Some(None),
-                TokenKind::Terminator if !self.batches && stack.is_empty() => Some(None),
+                TokenKind::Terminator if !self.batches && stack.is_empty() && !in_executable => {
+                    Some(None)
+                }
                 _ => None,
             };
             if let Some(repeat) = boundary {
