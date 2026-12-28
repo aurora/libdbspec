@@ -29,9 +29,7 @@ These are the requests' own rules, and the library's:
 *libdbspec.* Tagged releases with prebuilt libraries (Linux x64 for glibc 2.28, Windows x64, macOS arm64 since v0.5.0), the bundle and
 checksums, and a fetch script for consumers. Nothing in QueryMole depends on libdbspec before this exists.
 Decision: [ADR-0003](adr/0003-releases-with-prebuilt-libraries-and-the-bundle.md).
-Done: releases `v0.1.0` (C ABI 0.6), `v0.2.0` (C ABI 0.8), `v0.3.0` (C ABI 0.9) and `v0.4.0` (C ABI 0.10). Still open: an explicit runtime build option in database-specs (ADR-0003, point 4).
-Not released yet: bundle format 10 (names after a qualifier, account hosts, parameter lists, column names, skipped
-executable comments) and splitting with whole executable comments (C ABI 0.11).
+Done: releases `v0.1.0` (C ABI 0.6), `v0.2.0` (C ABI 0.8), `v0.3.0` (C ABI 0.9), `v0.4.0` (C ABI 0.10) and `v0.5.0` (C ABI 0.11, first with macOS). Still open: an explicit runtime build option in database-specs (ADR-0003, point 4).
 
 ## 1. Splitting for every engine
 
