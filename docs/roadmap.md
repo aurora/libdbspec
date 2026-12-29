@@ -115,6 +115,8 @@ engine (93 files) and a Python matcher that answers only "matches / does not mat
    set of expected tokens, "incomplete" (input ended, as while typing) distinct from "wrong here", a stable code;
    tested on a corpus of valid and invalid statements confirmed on the servers.
 3. **The matcher in libdbspec**, conformance-tested against that reference like the lexer; within the editor budget.
+   Two rules of the bundle wait for it: a parameter is its sign and one more token (format 11), and an unterminated
+   comment is an error unless the comment rule's `may_stay_open` allows it (format 12).
 4. **Code completion, level 2** (ADR-0004): the matcher's expected-token set at an offset and the grammars'
    **identifier roles** (table, column, schema, function reference; alias and CTE definitions, data in
    database-specs), with the same answer as level 1 (step 2a). It replaces level 1 for statements whose grammar is

@@ -232,6 +232,8 @@ pub(crate) struct Lexical {
     pub(crate) id: String,
     /// Anchored.
     pub(crate) word: Option<Regex>,
+    /// `extra_whitespace` (anchored): one character that is whitespace besides Unicode's `White_Space`.
+    pub(crate) extra_whitespace: Option<Regex>,
     /// `identifiers.digit_names_after`: directly after this character behind a word, a word is a name also where a
     /// number matches.
     pub(crate) digit_names_after: Option<String>,
@@ -439,6 +441,7 @@ struct StatementsDoc {
 pub(crate) struct LexicalDoc {
     #[serde(default)]
     identifiers: IdentifiersDoc,
+    extra_whitespace: Option<String>,
     #[serde(default)]
     strings: Vec<QuoteDoc>,
     #[serde(default)]
@@ -636,6 +639,15 @@ fn command(doc: Option<CommandDoc>) -> Option<ClientCommand> {
 }
 
 impl Lexical {
+    /// Whitespace as the lexer defines it: Unicode `White_Space` or the dialect's `extra_whitespace`.
+    pub(crate) fn is_space(&self, c: char) -> bool {
+        c.is_whitespace()
+            || self
+                .extra_whitespace
+                .as_ref()
+                .is_some_and(|r| r.is_match(c.encode_utf8(&mut [0; 4])))
+    }
+
     /// An identifier in the preferred quote (README, "Queries and templates").
     pub(crate) fn quote_identifier(
         &self,
@@ -819,6 +831,11 @@ impl Lexical {
                 .word_pattern
                 .as_deref()
                 .map(|p| regex(p, false, &at("identifiers.word_pattern")))
+                .transpose()?,
+            extra_whitespace: doc
+                .extra_whitespace
+                .as_deref()
+                .map(|p| regex(p, false, &at("extra_whitespace")))
                 .transpose()?,
             identifiers,
             strings,

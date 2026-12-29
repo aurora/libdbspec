@@ -167,10 +167,6 @@ pub struct SplitOptions<'a> {
     pub whole_executable_comments: bool,
 }
 
-fn is_space(c: char) -> bool {
-    c.is_whitespace() // Unicode White_Space
-}
-
 fn first_char(s: &str, i: usize) -> Option<char> {
     s[i..].chars().next()
 }
@@ -376,7 +372,7 @@ impl<'s> Lexer<'s> {
             while q.continuation && !unterminated {
                 let k = sql[end..]
                     .char_indices()
-                    .find(|&(_, c)| !is_space(c))
+                    .find(|&(_, c)| !self.lex.is_space(c))
                     .map_or(sql.len(), |(k, _)| end + k);
                 if !sql[end..k].contains('\n') || !sql[k..].starts_with(q.open.as_str()) {
                     break;
@@ -399,7 +395,7 @@ impl<'s> Lexer<'s> {
             let mut j = i + c.open.len();
             if c.requires_trailing_whitespace
                 && let Some(next) = first_char(sql, j)
-                && !(is_space(next) || (next as u32) < 32)
+                && !(self.lex.is_space(next) || (next as u32) < 32)
             {
                 continue;
             }
@@ -524,23 +520,25 @@ impl<'s> Lexer<'s> {
         line_end(after).then_some((after, None))
     }
 
-    fn line_start(sql: &str, i: usize) -> bool {
+    fn line_start(&self, sql: &str, i: usize) -> bool {
         let line = sql[..i].rfind('\n').map_or(0, |k| k + 1);
-        sql[line..i].chars().all(is_space)
+        sql[line..i].chars().all(|c| self.lex.is_space(c))
     }
 
     /// A command of the vendor's command-line client at `i` (`statements.client_commands`): the longest form.
     fn client_command(&self, sql: &str, i: usize, at_start: bool) -> Option<Token<'s>> {
         let mut best: Option<(&'s ConsoleCommand, usize, usize)> = None; // command, form length (chars), form end
         for &c in &self.client_commands {
-            if c.statement_start && !(at_start && Self::line_start(sql, i)) {
+            if c.statement_start && !(at_start && self.line_start(sql, i)) {
                 continue;
             }
             for form in &c.forms {
                 let Some(end) = starts_with_word(sql, i, form, c.case_insensitive) else {
                     continue;
                 };
-                if c.word && first_char(sql, end).is_some_and(|a| !(is_space(a) || a == ';')) {
+                if c.word
+                    && first_char(sql, end).is_some_and(|a| !(self.lex.is_space(a) || a == ';'))
+                {
                     continue;
                 }
                 let len = form.chars().count();
@@ -596,7 +594,7 @@ impl<'s> Lexer<'s> {
 
     fn delimiter_command(&self, sql: &str, i: usize) -> Option<Token<'s>> {
         let cmd = self.lex.delimiter_command.as_ref()?;
-        if !Self::line_start(sql, i) {
+        if !self.line_start(sql, i) {
             return None;
         }
         let j = starts_with_word(sql, i, &cmd.keyword, cmd.case_insensitive)?;
@@ -609,7 +607,7 @@ impl<'s> Lexer<'s> {
         }
         let k = sql[start..]
             .char_indices()
-            .find(|&(_, c)| is_space(c))
+            .find(|&(_, c)| self.lex.is_space(c))
             .map_or(sql.len(), |(k, _)| start + k);
         if k == start {
             return None;
@@ -667,10 +665,10 @@ impl<'s> Lexer<'s> {
                 i += close.len();
                 continue;
             }
-            if is_space(ch) {
+            if self.lex.is_space(ch) {
                 let mut j = i + ch.len_utf8();
                 while let Some(c) = first_char(sql, j) {
-                    if !is_space(c) {
+                    if !self.lex.is_space(c) {
                         break;
                     }
                     if batch && executable.is_none() && (c == '\r' || c == '\n') {
